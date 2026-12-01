@@ -1,12 +1,21 @@
-"""End-to-end --profile integration test.
+"""End-to-end --profile integration test (issue #173).
 
-Drives the REAL `PiCaptureRuntime` loop with `profile=True` against a real
-`ProcessingStore` + `LoopbackCaptureReceiver` + `SessionWorkflow` (with an
-injected scripted `clock`). Other slide-mode tests bypass the loop by calling
-`runtime._consume_capture(...)` directly. Runs one normal slide capture (with
-a flicker frame, so the settling reset count is >= 1) and one forced-[SLOW]
-capture, then `runtime.end_session(confirm=True)` inside the receiver's `with`
-block so the motion-curve upload lands `motion_curve.csv` in the bundle.
+Every profiling slice (#168 flag+bundle, #169 motion command, #171 consumer
+clock seam, #172 settling observer + motion curve sync) already has unit/pure
+coverage in isolation, but nothing drives the REAL `PiCaptureRuntime` loop
+end-to-end with `profile=True` the way
+`test_pi_capture_runtime_drives_controller_and_publishes_block` does for
+block mode -- existing slide-mode tests bypass the loop by calling
+`runtime._consume_capture(...)` directly. This module closes that gap: it
+builds a real `ProcessingStore` + `LoopbackCaptureReceiver` +
+`SessionWorkflow` (with an injected scripted `clock`) and a real
+`PiCaptureRuntime(profile=True, action_logger=...)`, then drives
+`runtime.start(background=False)` + `runtime.process_frame(...)` through a
+scripted EMPTY -> SETTLING (with a deliberate flicker frame, so the settling
+reset count is >= 1) -> CAPTURE_REQUESTED sequence for one normal slide
+capture and one deliberately-marked-[SLOW] slide capture, then
+`runtime.end_session(confirm=True)` inside the receiver's `with` block so the
+motion-curve flush + HTTP upload lands `motion_curve.csv` into the bundle.
 
 No wall-clock comparison ever occurs between "two machines": the only clocks
 involved are the injected `SessionWorkflow._clock` (a scripted queue) and the
@@ -119,12 +128,13 @@ def _build_workflow_and_runtime(
 ):
     """Builds a real slide-phase `SessionWorkflow` + `PiCaptureRuntime(profile=True)`.
 
-    Uses an injected scripted `clock` for deterministic consumer-split
-    timings and a real `ActionLogger` (mandatory: `_attach_capture_logging` is
-    a no-op without one, so `profile=True` alone would silently produce
-    neither the console block nor the summary row). The empty session is
-    drained into the slides phase and the slide camera calibrated before
-    construction.
+    Mirrors `test_pi_session.py`'s `_build_workflow`, plus: (1) an injected
+    scripted `clock` for deterministic consumer-split timings, (2) a real
+    `ActionLogger` (mandatory -- `_attach_capture_logging` is a no-op without
+    one, so `profile=True` alone would silently produce neither the console
+    block nor the summary row), (3) `profile=True`, and (4) draining an empty
+    session into the slides phase + calibrating the slide phase camera before
+    construction, exactly like `test_scanned_slide_capture_never_attempts_camera_qr_decode`.
     """
     workflow = SessionWorkflow(
         session=session,

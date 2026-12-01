@@ -1,4 +1,4 @@
-"""Tests for pre-scoring quality gates."""
+"""Tests for pre-scoring quality gates (issue #18)."""
 from __future__ import annotations
 
 import cv2
@@ -111,7 +111,7 @@ def test_small_real_mask_above_sparse_floor_can_be_scored():
 
 
 def test_pair_of_sliver_masks_now_passes_gates():
-    """The sliver-AND rule is retired (ADR 0011): sliver-like is a
+    """The sliver-AND rule is retired (ADR 0011, issue #158): sliver-like is a
     shape proxy, not the correct indiscriminability signal. A both-sliver pair
     that otherwise clears mask-quality + ROI now passes the gate suite."""
     block_mask = np.zeros((500, 500), dtype=np.uint8)
@@ -135,7 +135,7 @@ def test_bad_block_roi_routes_to_review():
 
 
 # ---------------------------------------------------------------------------
-# check_block_quality: block-only usability, no slide required
+# check_block_quality: block-only usability, no slide required (#250)
 # ---------------------------------------------------------------------------
 
 def test_check_block_quality_passes_a_good_block():

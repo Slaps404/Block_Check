@@ -1,4 +1,4 @@
-"""The screen catalog -- single source of truth for the generic renderer.
+"""The screen catalog -- single source of truth for the generic renderer (119).
 
 Pure static data. Each entry describes how one screen is painted; the client
 picks the active entry with ``/state.screen`` (= :func:`kiosk.router.select_screen`
@@ -12,10 +12,10 @@ from the frozen vocabulary (``dispatch``/``guard``/``back``/``engage``/
 ``disengage``); ``verb`` appears only on ``dispatch`` and ``target`` only on
 ``guard``/``back``.
 
-Copy + render fields are ported from the DesignSync kiosk wireframe.
-Headlines are authored title-case and the renderer upper-cases them via
-``text-transform``. Two extra render fields carry design-faithful layout
-signals the renderer reads:
+Copy + render fields are ported from the DesignSync kiosk wireframe (lab
+design artifacts moved out of-repo in #206). Headlines are authored title-case
+and the renderer upper-cases them via ``text-transform``. Two render fields
+beyond the 119a shape carry design-faithful layout signals the renderer reads:
 
 * ``status_bar`` (bool) -- whether the capture status line shows on this screen.
   The renderer builds the text ("BLOCK CAPTURE ..." / "SLIDE CAPTURE ...") from

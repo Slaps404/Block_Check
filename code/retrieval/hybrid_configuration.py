@@ -1,4 +1,4 @@
-"""Versioned Hybrid Configuration loaded from the calibration integration handoff.
+"""Versioned Hybrid Configuration loaded from #242's integration handoff (#249).
 
 CONTEXT.md "Hybrid Configuration": missing or incompatible configuration must
 prevent Hybrid startup, loudly, before capture. This module is the production
@@ -13,9 +13,10 @@ is pure data-in/dataclass-out (a JSON-shaped `Mapping` in, `HybridConfiguration`
 out, no I/O); :func:`load_hybrid_configuration` is the thin file-reading shell
 around it, the only place this module touches disk.
 
-Scope: this module only answers "may Hybrid/Hybrid Shadow start?". The
-isolated-failure-after-startup fallback to complete N^2 accurate scoring
-(CONTEXT.md "Hybrid Configuration") is not implemented here.
+Scope note (#249): this module only answers "may Hybrid/Hybrid Shadow start?".
+The isolated-failure-after-startup fallback to complete N^2 accurate scoring
+(CONTEXT.md "Hybrid Configuration", #245 user story 53) is queue/scoring-slice
+work for a later issue and is deliberately not implemented here.
 """
 from __future__ import annotations
 
@@ -36,11 +37,11 @@ HYBRID_CONFIGURATION_SCHEMA_VERSION = 1
 # Architecture label vocabulary. Deliberately duplicates
 # `candidate_retrieval_analysis.ArchitectureKind`'s string values rather than
 # importing it: production must recognize the legal labels without crossing
-# the one-way diagnostics import boundary.
+# the one-way diagnostics import boundary (#245/#246).
 _ARCHITECTURE_KINDS = frozenset({"individual", "fusion", "union", "router"})
 
-# Safety-critical fallback behaviors required of any Hybrid deployment
-# (CONTEXT.md "Hybrid Configuration"). The handoff must
+# Safety-critical fallback behaviors #245 requires of any Hybrid deployment
+# (CONTEXT.md "Hybrid Configuration"; user stories 53/54/55). The handoff must
 # explicitly declare all three -- production does not assume them silently,
 # because an omission here would otherwise be invisible until an incident.
 REQUIRED_FALLBACK_IDS = frozenset({
@@ -63,7 +64,7 @@ _PRODUCTION_IMPLEMENTATION_FILES = {
 }
 
 # The one status literal `integration_handoff.PROOF_OF_CONCEPT_STATUS` emits
-# today. "May Hybrid start" is kept separate from "is Hybrid
+# today. #245 keeps "may Hybrid start" separate from "is Hybrid
 # production-approved"; promoting Hybrid means deliberately adding a literal
 # here, not silently accepting whatever string a handoff carries.
 _ALLOWED_HANDOFF_STATUSES = frozenset({
@@ -86,7 +87,7 @@ _REQUIRED_TOP_LEVEL_FIELDS = (
 _REQUIRED_ARCHITECTURE_FIELDS = ("kind", "name", "methods")
 _REQUIRED_DESCRIPTOR_FIELDS = ("name", "version", "dimension", "comparison")
 _REQUIRED_VETO_FIELDS = ("enabled", "threshold", "reason")
-# Runtime/reduction fields are excluded: the calibration `_efficiency_summary`
+# Runtime/reduction fields are excluded (F8): #242's `_efficiency_summary`
 # can legitimately have no runtime measurement, so those three stay optional
 # below. The count fields are always computed by `BandEvaluation`, so a
 # missing key there is a real defect.
@@ -115,7 +116,9 @@ class HybridConfigurationError(Exception):
     bare `ValueError`/`TypeError` escaping from an unguarded `int()`/
     `float()`/iteration. Inheriting from `ValueError` would let this type be
     caught unintentionally by an unrelated `except ValueError` elsewhere in
-    the codebase.
+    the codebase; nothing in this repo relies on that inheritance (grepped
+    for `except ValueError` at #249's review), so there is no reason to keep
+    it.
     """
 
 
@@ -190,9 +193,10 @@ def _sha256(path: Path) -> str:
 def current_implementation_hashes() -> dict[str, str]:
     """Hash the production files the handoff's provenance must still match.
 
-    Public: the loader uses it to detect a stale handoff, and the
-    synthetic-fixture CLI and tests call it directly so file paths and
-    hashing logic are not duplicated.
+    Public (not underscore-prefixed): the loader uses it to detect a stale
+    handoff, and both the CLI that authors synthetic fixtures and tests that
+    build a compatible synthetic handoff call it directly, so nobody
+    hand-copies file paths or hashing logic a second time.
     """
     code_root = Path(__file__).resolve().parents[1]
     return {
@@ -202,7 +206,7 @@ def current_implementation_hashes() -> dict[str, str]:
 
 
 def known_descriptor_names() -> frozenset[str]:
-    """The production Heuristic Descriptor Catalog's names."""
+    """The production Heuristic Descriptor Catalog's names (#246 owns the catalog)."""
     from retrieval.invariant_descriptors import descriptor_catalog
 
     return frozenset(spec.name for spec in descriptor_catalog())
@@ -223,7 +227,7 @@ def _require_fields(payload: Mapping[str, Any], fields_: tuple[str, ...], what: 
 
 
 def _require_sequence(value: Any, what: str) -> Collection[Any]:
-    """Reject a JSON string/object/scalar masquerading as a JSON array.
+    """Reject a JSON string/object/scalar masquerading as a JSON array (F1).
 
     `str`/`bytes` and `Mapping` both satisfy `isinstance(value, Collection)`
     too, so a bare `Collection` check would silently iterate a string's
@@ -244,12 +248,13 @@ def _require_number(value: Any, what: str) -> float:
     """Reject bool/str/other non-numeric JSON values masquerading as a number.
 
     Python's `float()`/`int()` constructors silently coerce numeric strings
-    and `bool` (a subtype of `int`): a JSON string threshold, or `true`
-    flowing in as `1`, must be rejected outright, not coerced. Used for the
-    safety-critical numeric fields (candidate-band thresholds, veto.threshold)
-    where a silently-coerced value can change Hybrid's behavior; the more
-    permissive `_coerce_float`/`_coerce_int` below is used where the only
-    concern is not crashing.
+    and `bool` (a subtype of `int`), which is exactly the "value means its
+    opposite" class of bug #249's review flagged (F5): a JSON string
+    threshold, or `true` flowing in as `1`, must be rejected outright, not
+    coerced. Used for the safety-critical numeric fields (candidate-band
+    thresholds, veto.threshold) where a silently-coerced value can change
+    Hybrid's behavior; the more permissive `_coerce_float`/`_coerce_int`
+    below is used where the only concern is not crashing.
     """
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise HybridConfigurationError(
@@ -260,7 +265,7 @@ def _require_number(value: Any, what: str) -> float:
 
 def _coerce_float(value: Any, what: str) -> float:
     """`float(value)`, turning a malformed value into `HybridConfigurationError`
-    instead of a bare `ValueError`/`TypeError` escaping to the caller."""
+    instead of a bare `ValueError`/`TypeError` escaping to the caller (F1)."""
     try:
         return float(value)
     except (TypeError, ValueError):
@@ -271,7 +276,7 @@ def _coerce_float(value: Any, what: str) -> float:
 
 def _coerce_int(value: Any, what: str) -> int:
     """`int(value)`, turning a malformed value into `HybridConfigurationError`
-    instead of a bare `ValueError`/`TypeError` escaping to the caller."""
+    instead of a bare `ValueError`/`TypeError` escaping to the caller (F1)."""
     try:
         return int(value)
     except (TypeError, ValueError):
@@ -360,7 +365,7 @@ def parse_hybrid_configuration(
             f"Heuristic Descriptor Catalog: {', '.join(unknown)}"
         )
 
-    # The pruning-safety lever. A NaN/zero/negative threshold makes every
+    # F2: the pruning-safety lever. A NaN/zero/negative threshold makes every
     # `score >= threshold` false, silently selecting ZERO candidates, so every
     # value must be a finite positive real number. Key sets differ by kind:
     # `_threshold_keys` keys FUSION by the literal "fusion" alone, while
@@ -410,7 +415,7 @@ def parse_hybrid_configuration(
         None if raw_veto_threshold is None
         else _require_number(raw_veto_threshold, "veto.threshold")
     )
-    # Nothing consumes `config.veto` yet, but an enabled veto with a
+    # F3: nothing consumes `config.veto` yet, but an enabled veto with a
     # null/non-finite/non-positive threshold is a latent trap -- every
     # `score >= veto.threshold` comparison it would drive must be meaningful
     # the moment Heuristic Veto starts reading this field.
@@ -514,7 +519,7 @@ def parse_hybrid_configuration(
         calibration_run_id=str(provenance_raw["calibration_run_id"]),
     )
 
-    # A hand-edited handoff must not be able to claim production
+    # F4: a hand-edited handoff must not be able to claim production
     # approval merely by typing a different string into `status`.
     status = str(payload["status"])
     if status not in _ALLOWED_HANDOFF_STATUSES:
@@ -546,7 +551,7 @@ def parse_hybrid_configuration(
 
 
 def _reject_non_finite_json_constant(token: str) -> float:
-    """`json.loads`'s ``parse_constant`` hook (second line of defense).
+    """`json.loads`'s ``parse_constant`` hook (F2 second line of defense).
 
     Python's `json` module accepts the non-standard bare literals `NaN`,
     `Infinity`, and `-Infinity` by default, decoding them straight into

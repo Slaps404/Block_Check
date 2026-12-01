@@ -33,6 +33,7 @@ def _lightweight_qc(lightweight_qc_artifacts, lightweight_slide_qc):  # noqa: F8
     """Autouse shims do not cross module boundaries, so opt this
     module into both shared harness QC fixtures."""
 
+
 WORK_ORDER = "12080"
 BLOCK_A = "51151378"
 BLOCK_B = "51151379"

@@ -1,1 +1,1 @@
-"""Block (cassette) image helpers."""
+"""Package cluster — deepen public seams later."""

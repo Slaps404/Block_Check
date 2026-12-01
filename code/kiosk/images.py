@@ -1,4 +1,4 @@
-"""OpenCV JPEG encode helpers shared by kiosk still routes."""
+"""OpenCV JPEG encode helpers shared by kiosk still routes (#137 / #139)."""
 from __future__ import annotations
 
 from pathlib import Path

@@ -201,6 +201,7 @@ class Element {
   appendChild(child) { this.children.push(child); }
   replaceChildren() { this.children = []; }
   addEventListener(event, callback) { this.listeners[event] = callback; }
+  focus() { document.activeElement = this; }
   removeAttribute() {}
   setAttribute() {}
   querySelectorAll() { return []; }

@@ -1,14 +1,17 @@
-"""Finish Blocks freezing the Hybrid Candidate Pool, keyed per WORK ORDER.
+"""TDD coverage for Finish Blocks freezing the Hybrid Candidate Pool (#250),
+re-keyed per WORK ORDER instead of per session (#269).
 
 Drives the freeze entirely through `ProcessingStore` with synthetic block
-captures -- no camera, no real segmentation. `fingerprint_builder`/`score_cache_builder` are constructor-injected
+captures -- no camera, no real segmentation -- per the issue's testing
+decision. `fingerprint_builder`/`score_cache_builder` are constructor-injected
 fakes (mirroring the existing `preprocessor` seam) so "built exactly once" is
 a call-counter assertion, never a timing assertion.
 
-Every freeze here opens an explicit work-order bracket first
-(`store.start_work_order(session.number)`): Hybrid uses the same
-`work_orders` bracket as Open Retrieval, and `hybrid_pools` is keyed by
-`work_order_id`, not `session_number`.
+Every freeze here now opens an explicit work-order bracket first
+(`store.start_work_order(session.number)`) -- #269 gives Hybrid the same real
+`work_orders` bracket Open Retrieval already has, and `hybrid_pools` is keyed
+by `work_order_id`, not `session_number`; `store.hybrid_pool(...)` is called
+with the work order id accordingly.
 """
 from __future__ import annotations
 
@@ -170,8 +173,8 @@ def test_one_usable_of_two_captured_blocks_falls_short(tmp_path):
     assert result.usable_block_ids == ("11111111",)
     assert store.snapshot(session).phase == "blocks"
     row = store.get_set(session.number, "22222222")
-    # The excluded block's own row is untouched -- there is no correction
-    # path; it is still 'complete' from preparation's point of
+    # The excluded block's own row is untouched -- #250 does not invent a
+    # correction path; it is still 'complete' from preparation's point of
     # view, merely not counted toward the pool.
     assert row["preprocessing_status"] == "complete"
 
@@ -179,7 +182,7 @@ def test_one_usable_of_two_captured_blocks_falls_short(tmp_path):
 def test_unresolved_block_work_blocks_the_freeze(tmp_path):
     """A scanned block whose capture never arrives stays 'awaiting_capture'
     forever -- unresolved, so the freeze must wait, exactly like
-    try_enter_slides waits."""
+    try_enter_slides waits today."""
     store = _make_store(tmp_path)
     session = store.start_session(started_at=STARTED_AT)
     work_order_id = store.start_work_order(session.number)
@@ -197,25 +200,25 @@ def test_unresolved_block_work_blocks_the_freeze(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# No open work order: never raises, mirrors "unknown session"
+# No open work order: never raises, mirrors "unknown session" (#269)
 # ---------------------------------------------------------------------------
 
 
 def test_freeze_without_an_open_work_order_returns_not_frozen_without_raising(tmp_path):
-    """freeze_hybrid_pool resolves the currently open (capturing)
+    """#269: freeze_hybrid_pool now resolves the currently open (capturing)
     work order internally and keys everything on it. A direct/console caller
     that skips start_work_order -- reachable by DEFAULT, not merely a
     console edge case, since the kiosk enters 'blocks' phase before any
     work order is ever opened -- must still get a clean not-frozen result,
     never a raise -- this can run on the background poll-drain tick.
 
-    Regression: if this branch returned without bouncing phase back to
-    'blocks', `begin_block_drain` (which always runs before Finish Blocks)
-    would leave the session stuck in 'draining_blocks' forever --
-    `scan_block` refuses once phase leaves 'blocks', and
-    `SessionWorkflow.poll_drain` calls this every second with no way to ever
-    exit. Phase must return to 'blocks', and capture must reopen, exactly
-    like every other insufficient-freeze bounce."""
+    BLOCKER regression check (review finding): before the fix, this branch
+    returned without bouncing phase back to 'blocks', so `begin_block_drain`
+    (which always runs before Finish Blocks) left the session stuck in
+    'draining_blocks' forever -- `scan_block` refuses once phase leaves
+    'blocks', and `SessionWorkflow.poll_drain` calls this every second with
+    no way to ever exit. Phase must return to 'blocks', and capture must
+    reopen, exactly like every other insufficient-freeze bounce."""
     store = _make_store(tmp_path)
     session = store.start_session(started_at=STARTED_AT)
     store.begin_block_drain(session.number)
@@ -266,7 +269,7 @@ def test_two_usable_blocks_freeze_into_a_readable_work_order_pool(tmp_path):
         )
         assert pool.score_caches[block_id].normalized_mask.shape == (8, 8)
 
-    # Artifacts live at <session_dir>/work_orders/work_order_{id:06d}_
+    # #269: artifacts live at <session_dir>/work_orders/work_order_{id:06d}_
     # hybrid_pool.{json,npz}, the same convention as _verdicts.csv/_sheets.
     work_orders_dir = session.directory / "work_orders"
     manifest_path = work_orders_dir / f"work_order_{work_order_id:06d}_hybrid_pool.json"
@@ -363,13 +366,14 @@ def test_frozen_pool_refuses_scan_unscan_dismiss_and_recapture(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Unknown session: never raises (mirrors try_enter_slides)
+# Unknown session: never raises (mirrors try_enter_slides) -- #250 review F6
 # ---------------------------------------------------------------------------
 
 
 def test_freeze_on_unknown_session_returns_not_frozen_without_raising(tmp_path):
-    """Raising ValueError("unknown session") here is exactly the danger
-    `try_enter_slides` was designed to avoid -- `poll_drain` calls this on a background camera tick, and a raise
+    """#250 review F6: this used to raise ValueError("unknown session"),
+    which is exactly the danger `try_enter_slides` was already designed to
+    avoid -- `poll_drain` calls this on a background camera tick, and a raise
     there propagates through the RPC layer as a `transport.remote.StoreError`
     (a `ValueError` subclass) straight into `PiCaptureRuntime._camera_loop`'s
     `except Exception`, which kills the camera loop. `try_enter_slides`
@@ -384,8 +388,8 @@ def test_freeze_on_unknown_session_returns_not_frozen_without_raising(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Empty descriptor_names: refuse to freeze a pool with zero fingerprints.
-# The loader-side rejection lives in
+# Empty descriptor_names: refuse to freeze a pool with zero fingerprints
+# (#250 review F2) -- the loader-side rejection lives in
 # tests/test_hybrid_configuration.py; this is the store-side backstop for
 # any caller that bypasses the loader.
 # ---------------------------------------------------------------------------
@@ -404,15 +408,17 @@ def test_empty_descriptor_names_refuses_to_freeze(tmp_path):
     assert result.frozen is False
     assert "configuration defect" in result.message
     assert store.snapshot(session).phase == "blocks"
-    # Negative control: no pool was ever frozen.
+    # #269 FIX5c: this negative control (no pool was ever frozen) was
+    # dropped during the #269 re-key rather than converted to the
+    # work-order-keyed form -- restore the coverage.
     assert store.hybrid_pool(work_order_id) is None
     # The work order remains usable, exactly like the <2-usable-blocks bounce.
     assert store.scan_block(session.number, "33333333").accepted
 
 
 # ---------------------------------------------------------------------------
-# Already-frozen branch repairs a stuck 'draining_blocks' phase on the
-# work-order-keyed row.
+# Already-frozen branch repairs a stuck 'draining_blocks' phase (#250 review
+# F3), now on the work-order-keyed row.
 # ---------------------------------------------------------------------------
 
 
@@ -422,8 +428,9 @@ def test_already_frozen_repairs_phase_stuck_in_draining_blocks(tmp_path):
     assert store.snapshot(session).phase == "slides"
 
     # Force phase back to 'draining_blocks' directly, bypassing the ordinary
-    # phase-transition methods: poll_drain calls freeze_hybrid_pool every
-    # second while draining, so the already-frozen branch must repair phase.
+    # phase-transition methods -- the same stuck state the review proved:
+    # poll_drain calls freeze_hybrid_pool every second while draining, and
+    # the already-frozen branch used to never touch phase at all.
     with store._connect() as db:
         db.execute(
             "UPDATE sessions SET phase='draining_blocks' WHERE session_number=?",
@@ -441,15 +448,15 @@ def test_already_frozen_repairs_phase_stuck_in_draining_blocks(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Ledger replay stability of a bounce
+# Ledger replay stability of a bounce (#250 review F11)
 # ---------------------------------------------------------------------------
 
 
 def test_bounce_ledger_replay_returns_the_same_result(tmp_path):
     """`freeze_hybrid_pool` is in `_LEDGERED`; tests/test_idempotency_ledger.py
-    documents that a replay must return the SAME response. A bounce must
-    record a ledger row; otherwise a replay takes the
-    `phase != 'draining_blocks'` branch and returns a DIFFERENT message
+    documents that a replay must return the SAME response. Before the fix,
+    a bounce never recorded a ledger row, so a replay took the
+    `phase != 'draining_blocks'` branch and returned a DIFFERENT message
     ("block drain has not started") than the original bounce."""
     store = _make_store(tmp_path)
     session = store.start_session(started_at=STARTED_AT)
@@ -472,7 +479,7 @@ def test_bounce_ledger_replay_returns_the_same_result(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# hybrid_pool() read failures are loud, never silent
+# hybrid_pool() read failures are loud, never silent (#250 review F7)
 # ---------------------------------------------------------------------------
 
 
@@ -514,6 +521,7 @@ def test_hybrid_pool_raises_clearly_on_damaged_artifacts(tmp_path, corrupt, matc
 
 # ---------------------------------------------------------------------------
 # Concurrent duplicate request_id: must not corrupt the archive or crash
+# (#250 review F4)
 # ---------------------------------------------------------------------------
 
 
@@ -523,9 +531,9 @@ def test_concurrent_duplicate_freeze_requests_do_not_corrupt_or_crash(tmp_path):
     `freeze_hybrid_pool` with the SAME request_id. The per-session lock must
     serialize them: no exception either thread's caller ever sees, both
     return the IDENTICAL result, and the archive is fully, uncorrupted
-    readable afterward (a fixed staging filename would let a second
-    concurrent writer keep writing into an inode the first had already
-    `os.replace`'d into place)."""
+    readable afterward (the old fixed '.hybrid_pool.npz.tmp' staging name let
+    a second concurrent writer keep writing into an inode the first had
+    already `os.replace`'d into place)."""
     store = _make_store(tmp_path)
     session = store.start_session(started_at=STARTED_AT)
     work_order_id = store.start_work_order(session.number)
@@ -566,19 +574,23 @@ def test_concurrent_duplicate_freeze_requests_do_not_corrupt_or_crash(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Legacy session-keyed hybrid_pools schema: migrated, never left broken
+# Legacy (pre-#269) hybrid_pools schema: migrated, never left broken
+# (#269 review BLOCKER finding 2)
 # ---------------------------------------------------------------------------
 
 
 def test_legacy_session_keyed_hybrid_pools_table_is_migrated_not_left_broken(tmp_path):
-    """A legacy `hybrid_pools` table has `session_number INTEGER PRIMARY KEY`
-    and no `work_order_id` column. `CREATE TABLE IF NOT EXISTS` is a no-op
-    against that shape, so without migration both `freeze_hybrid_pool` and
-    `hybrid_pool` raise `sqlite3.OperationalError: no such column:
-    work_order_id`, breaking the "Never raises" contract. Build the legacy
-    shape by hand (dev-only data, nothing worth preserving), then prove a
-    fresh `ProcessingStore` pointed at that file migrates cleanly and both
-    methods work."""
+    """Commit df67237 (already committed on this branch) shipped
+    `hybrid_pools` with `session_number INTEGER PRIMARY KEY` and no
+    `work_order_id` column at all. `CREATE TABLE IF NOT EXISTS` is a no-op
+    against a database file that already has that legacy shape, so a real
+    pre-#269 database used to raise
+    `sqlite3.OperationalError: no such column: work_order_id` out of BOTH
+    `freeze_hybrid_pool` and `hybrid_pool` -- contradicting
+    `freeze_hybrid_pool`'s own "Never raises" docstring contract. Build the
+    legacy shape by hand (dev-only data, nothing worth preserving, per
+    #269's own migration decision), then prove a fresh `ProcessingStore`
+    pointed at that file migrates cleanly and both methods work."""
     root = tmp_path / "processing"
     root.mkdir()
     connection = sqlite3.connect(root / "sessions.sqlite3")
@@ -614,16 +626,17 @@ def test_legacy_session_keyed_hybrid_pools_table_is_migrated_not_left_broken(tmp
 
 # ---------------------------------------------------------------------------
 # Blocks scanned/captured before start_work_order are adopted, not stranded
+# (#269 review BLOCKER finding 3)
 # ---------------------------------------------------------------------------
 
 
 def test_blocks_captured_before_start_work_order_are_adopted_into_the_pool(tmp_path):
-    """`scan_block` stamps `sets.work_order_id` from whichever work order is
-    open AT SCAN TIME -- NULL if none is. If `start_work_order` did not adopt
-    those NULL rows, the freeze's `AND work_order_id=?` candidate filter
-    would make them permanently invisible: two fully captured,
-    quality-passing blocks would exist and the operator would be told
-    "capture more blocks" with no way to recover (re-scanning fails
+    """#269 review: `scan_block` stamps `sets.work_order_id` from whichever
+    work order is open AT SCAN TIME -- NULL if none is. Before the fix,
+    `start_work_order` never adopted those NULL rows, and the freeze's
+    `AND work_order_id=?` candidate filter made them permanently invisible:
+    two fully captured, quality-passing blocks existed and the operator was
+    told "capture more blocks" with no way to recover (re-scanning fails
     with "Block already scanned"; `unscan_block` requires
     `capture_id IS NULL`, which a captured block never has)."""
     store = _make_store(tmp_path)

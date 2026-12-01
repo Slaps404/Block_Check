@@ -1,4 +1,4 @@
-"""The kiosk read/write core -- HTTP-free and thread-aware.
+"""The kiosk read/write core -- HTTP-free and thread-aware (#121 / 119a).
 
 ``KioskRelay`` is the non-owning seam between the touchscreen and the live
 session. It holds the SAME handle the console uses (in production a
@@ -11,9 +11,9 @@ Two seams, deliberately asymmetric on locking:
   (``snapshot``/``summarize``/``events``) into JSON-safe values. It is
   lock-free on purpose: these are independent reads, and holding the write
   lock across a network RPC would stall taps. A dropped store link surfaces as
-  ``online: False`` rather than an exception, which the offline banner builds on.
+  ``online: False`` rather than an exception -- the seam 119c's banner builds on.
 * **Write** (:meth:`command`) routes a tap through the existing
-  ``session_console.dispatch`` verbs under the relay's OWN lock, serializing
+  ``session.console.dispatch`` verbs under the relay's OWN lock, serializing
   concurrent browser taps. It must not share the runtime's lock: camera verbs
   (e.g. ``scan_block``) re-acquire that non-reentrant lock inside the call, so
   sharing it would self-deadlock. Idempotency for retried taps is already
@@ -84,28 +84,28 @@ class KioskRelay:
             "latest_block_id": snapshot.latest_block_id,
             "latest_block_status": snapshot.latest_block_status,
             # scanned-but-not-yet-captured block id (screens 07/18). Forwarded
-            # from capture_status; None on a bare workflow.
+            # from capture_status (dropped pre-119c); None on a bare workflow.
             "pending_block_id": capture.get("pending_block_id") if capture else None,
             # scanned slide id for the screen 12 positive scan indicator
             # ("SCANNED: <id> - place slide"); None until a slide is scanned.
             "pending_slide_id": capture.get("pending_slide_id") if capture else None,
             # "N captured" status-bar signal on screen 06.
             "captured": summary.sets_processed,
-            # any block ever captured this session, regardless of verdict
+            # #188: any block ever captured this session, regardless of verdict
             # status -- the boot chooser's "is there real work to resume" signal.
             # getattr keeps it None-safe for bare-summary test fakes (degradation
             # invariant, same pattern as missing_slides/remaining below).
             "blocks_captured": getattr(summary, "blocks_captured", 0),
             # slides ready-and-awaiting capture (screen 12 "N remaining").
             # missing_slides = blocks preprocessed but not yet verdicted; the
-            # design decision: remaining = len(missing_slides). getattr
+            # locked WS-C decision fixes remaining = len(missing_slides). getattr
             # keeps it None-safe for bare-summary test fakes (degradation invariant).
             "remaining": len(getattr(summary, "missing_slides", ()) or ()),
             "pass_count": summary.pass_count,
             "review_count": summary.review_count,
             "event_count": len(events),
             "last_event": _event_dict(last) if last is not None else None,
-            # a renderable "why did Finish Blocks bounce
+            # #250 review F1: a renderable "why did Finish Blocks bounce
             # back" field. Deliberately not overloading `last_event`, which is
             # consumed as a dedupe key and never rendered as text. Surfaces
             # only while it is the most recent event, so any later event
@@ -124,7 +124,7 @@ class KioskRelay:
             "pending_capture_id": (
                 pending_capture.get("capture_id") if pending_capture else None
             ),
-            # server-side pause state (View Results while a
+            # #257: server-side pause state (View Results while a
             # slide-capture work order is open). Read-only projection, same
             # degrading getattr shape as open_retrieval/work_order_open --
             # never a router input, just visibility for the operator/tests.
@@ -136,37 +136,38 @@ class KioskRelay:
             # Navigation is operator-owned: ready data enables the destination,
             # but results open only after VIEW RESULTS is tapped.
             "view_results_guard": bool(ui.get("view_results_guard", False)),
-            # client-owned nav flag for the attention correction-flow
+            # #256: client-owned nav flag for the attention correction-flow
             # screen, same guard+data pattern as finish_blocks_guard/
             # view_results_guard above.
             "recapture_guard": bool(ui.get("recapture_guard", False)),
-            # results table: every results-ready work order's
+            # results table (#150/#252): every results-ready work order's
             # per-slide verdict rows this session (NORMAL/OPEN_RETRIEVAL), or
             # every Hybrid/Hybrid Shadow slide capture across every work
             # order, scored or not (`SessionWorkflow.results_status` picks
             # the source by session mode). None on a bare workflow -> () / [].
             "results_ready_work_orders": results_ready_work_orders,
             "results_rows": projected_rows,
-            # plain attribute reads (not the getattr+callable method
+            # #155: plain attribute reads (not the getattr+callable method
             # shape above) -- PiCaptureRuntime exposes these as booleans, not
             # callables. Degrades to False on a bare SessionWorkflow handle.
             "open_retrieval": bool(getattr(self._handle, "open_retrieval", False)),
             "work_order_open": work_order_open,
             "has_work_orders": self._has_work_orders(),
-            # the non-interrupting attention layer, a projection over
+            # #256: the non-interrupting attention layer, a projection over
             # the rows already fetched above. Degrades to None (no banner)
             # rather than raising; see `_attention_banner`'s docstring.
             "attention": self._attention_banner(
                 projected_rows, work_order_open=work_order_open,
             ),
-            # the session scoring mode as its JSON-safe string value.
+            # #247: the session scoring mode as its JSON-safe string value.
             # Degrades to "normal" on a bare workflow handle, same getattr
-            # shape as `open_retrieval` above.
+            # shape as `open_retrieval` above. The router does not branch on
+            # this key yet.
             "mode": self._mode_value(),
         }
         state["effective_engaged"] = effective_engaged(state)
         state["screen"] = select_screen(state)
-        # added to `state` ONLY while `--profile` is on, never as an
+        # #258: added to `state` ONLY while `--profile` is on, never as an
         # always-there key degrading to None like everything above. Absence
         # from the JSON is the enforcement that no queue count, stage or
         # timing field reaches the operator view without `--profile`.
@@ -217,7 +218,7 @@ class KioskRelay:
     def _attention_banner(
         self, rows: list[dict[str, Any]], *, work_order_open: bool,
     ) -> dict[str, Any] | None:
-        """The third, non-interrupting attention layer.
+        """#256: the third, non-interrupting attention layer.
 
         HYBRID/HYBRID_SHADOW only -- an explicit second gate, not merely an
         accident of what data happens to exist (NORMAL/OPEN_RETRIEVAL rows
@@ -244,21 +245,27 @@ class KioskRelay:
             return None
 
     def _profile_fields(self) -> dict[str, Any] | None:
-        """The touchscreen half of the shared ``--profile`` Hybrid
-        queue/timing display -- ``None`` (never rendered) unless the launch
+        """#258: the touchscreen half of the shared ``--profile`` Hybrid
+        queue/timing display -- ``None`` (never rendered) unless the LAUNCH
         flag itself is on.
 
-        Checks the handle's plain ``.profile`` attribute (set from the
-        ``--profile`` CLI flag; ``False`` on a bare ``SessionWorkflow``)
-        directly rather than trusting ``hybrid_profile_status`` to hide the
-        affordance by itself. ``format_profile_console`` reads the same
-        flag on the console side: two independent readers of one boolean,
-        not two decisions.
+        Checks ``getattr(self._handle, "profile", False)`` directly, rather
+        than trusting ``hybrid_profile_status`` (or the store's own
+        ``profile_enabled`` row filter underneath it) to keep the affordance
+        hidden by itself -- ``.profile`` is a plain attribute
+        ``PiCaptureRuntime`` sets from its own ``--profile`` CLI flag, degrading
+        to ``False`` on a bare ``SessionWorkflow`` test handle exactly like
+        ``open_retrieval``/``work_order_open`` above. This is the SAME
+        pattern ``format_profile_console`` (console) reads via its own
+        caller's ``self.profile`` check -- two independent readers of one
+        boolean, not two decisions.
 
         Wrapped in its own try/except (same shape as ``_attention_banner``):
-        this runs on the kiosk poll path, so any unexpected failure must
-        leave the poll and the camera loop alive rather than raising up to
-        ``_camera_loop``'s bare ``except Exception``.
+        this runs on the kiosk poll path, so any unexpected failure
+        (including one ``hybrid_profile_status`` itself failed to degrade)
+        must still leave the poll -- and the camera loop underneath it --
+        alive rather than raising up to ``_camera_loop``'s bare
+        ``except Exception``.
         """
         if not bool(getattr(self._handle, "profile", False)):
             return None
@@ -281,7 +288,7 @@ class KioskRelay:
     def _mode_value(self) -> str:
         """JSON-safe session-mode string; degrades to "normal" when the
         handle has no `.session_mode` attribute (bare `SessionWorkflow` test
-        doubles, or an older handle without it)."""
+        doubles, or an older handle predating #247)."""
         mode = getattr(self._handle, "session_mode", None)
         return mode.value if isinstance(mode, SessionMode) else SessionMode.NORMAL.value
 
@@ -294,7 +301,7 @@ class KioskRelay:
         return self._from_handle("latest_preview_jpeg")
 
     def inspection_descriptors(self, capture_id: str) -> list[InspectionDescriptor] | None:
-        """Ordered contact-sheet descriptors for one results-ready
+        """Ordered contact-sheet descriptors (#153) for one results-ready
         slide, via ``kiosk.inspection.project_inspection``. Looks the row up
         by ``capture_id`` from the same live ``results_status()`` rows the
         results table reads -- so the client never has to replicate the
@@ -314,15 +321,15 @@ class KioskRelay:
         return project_inspection(row)
 
     def inspection_sheet_bytes(self, path: str) -> bytes | None:
-        """Read-only contact-sheet PNG bytes for ``GET /inspection-sheet``.
-        Same degrading getattr+callable seam as
+        """Read-only contact-sheet PNG bytes for ``GET /inspection-sheet``
+        (#151): same degrading getattr+callable seam as
         ``review_still_jpeg``/``latest_preview_jpeg``. None on a bare handle
         without the method, or when the handle has nothing at ``path``."""
         return self._from_handle("inspection_sheet_bytes", path)
 
     def results_evidence_bytes(self, path: str) -> bytes | None:
-        """Read-only claim-artifact JPEG bytes for ``GET /results-evidence``.
-        Same degrading getattr+callable seam as
+        """Read-only claim-artifact JPEG bytes for ``GET /results-evidence``
+        (#236): same degrading getattr+callable seam as
         ``inspection_sheet_bytes``."""
         return self._from_handle("results_evidence_bytes", path)
 

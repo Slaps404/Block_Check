@@ -1,12 +1,12 @@
-"""The operator route that ARMS a
+"""TDD coverage for the #256 follow-up gap: the operator route that ARMS a
 running Hybrid session so the NEXT physically captured slide routes through
 `ProcessingStore.recapture_hybrid_slide` (supersession) instead of the
 ordinary `record_slide_capture` path.
 
 `tests/test_hybrid_slide_attention_recapture.py` already proves
 `recapture_hybrid_slide`'s own CAS/identity-match contract directly against
-the store; this file does NOT re-test that. It proves that a real
-`SessionWorkflow` (the SAME `capture_slide` entry point
+the store; this file does NOT re-test that. It proves the piece that did not
+exist before: a real `SessionWorkflow` (the SAME `capture_slide` entry point
 `tools/run_pi_session.py::PiCaptureRuntime._consume_capture` calls for every
 physically captured slide) can be armed for one specific attention item, and
 that arming actually changes which store method the next capture reaches --

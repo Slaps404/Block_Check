@@ -1,13 +1,13 @@
-"""Canonical public import surface for ``session.workflow``.
+"""Canonical public import surface for ``session.workflow`` (#201 slice 1).
 
-``session.workflow`` remains the stable façade. Implementations may move
-into sibling modules, but every name listed here must stay
+``session.workflow`` remains the stable façade. Later extraction slices may
+move implementations into sibling modules, but every name listed here must stay
 importable via ``from session.workflow import <name>`` unless a deliberate,
 versioned breaking change is made.
 """
 from __future__ import annotations
 
-# Names imported by production code and tests.
+# Production + test imports (repo AST scan, 2026-07-25).
 _PUBLIC_NAMES: tuple[str, ...] = (
     "BlockReadiness",
     "ClaimOutcome",

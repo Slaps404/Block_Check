@@ -151,10 +151,14 @@ class CaptureStore:
     def _downscale_oversized_slide(cls, source_path: Path) -> None:
         """Shrink an over-large slide PNG in place before validation.
 
-        Store-time only: the native sensor contract is unchanged. Cuts the
-        stored/transmitted slide PNG down to ``CAPTURE_DIMENSIONS["slide"]``.
-        Dimensions are read from the PNG header (no pixel decode), so an
-        already-correct-size still costs nothing extra.
+        Store-time-only shrink: the native sensor contract is unchanged. This
+        exists purely to cut the
+        stored/transmitted slide PNG down to ``CAPTURE_DIMENSIONS["slide"]``
+        so downstream transfer/decode/memory cost drops with it. Dimensions
+        are peeked straight from the PNG header (no pixel decode) so an
+        already-correct-size slide (the current production config, and every
+        block capture) costs nothing extra: ``publish`` still decodes the
+        source exactly once in that case.
         """
         dims = CAPTURE_DIMENSIONS.get("slide")
         if dims is None:
@@ -177,7 +181,8 @@ class CaptureStore:
         """Read a PNG's width/height from its IHDR chunk, without decoding.
 
         Returns ``None`` for anything not readable as a PNG header; callers
-        fall through to ``_validate_still``, which reports the error.
+        fall through to the existing ``_validate_still`` error path, which
+        already reports missing/unreadable/wrong-dimension captures.
         """
         try:
             with path.open("rb") as stream:

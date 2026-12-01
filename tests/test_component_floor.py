@@ -1,14 +1,14 @@
 """Component-area floors in mask cleanup (block and slide).
 
-Block: an absolute floor (MIN_BLOCK_COMPONENT_AREA, 500 px: drops the
-block_015 185 px speck, keeps block_003's ~1383 px lobe) plus a decoupled
-relative-to-largest floor (BLOCK_MIN_COMPONENT_REL_AREA = 0.003: keeps
-block_003's real spec at 0.33% of largest, drops block_010's 0.24% edge
+Block: an absolute floor (MIN_BLOCK_COMPONENT_AREA, iteration 032: 500 px drops
+the block_015 185 px speck, keeps block_003's ~1383 px lobe) plus a decoupled
+relative-to-largest floor (BLOCK_MIN_COMPONENT_REL_AREA = 0.003, iteration 036:
+keeps block_003's real spec at 0.33% of largest, drops block_010's 0.24% edge
 artifact). It is a separate knob from the slide floor because the same spec is
 a smaller fraction of the largest blob on a block than on its slide.
 
-Slide: an absolute floor (MIN_SLIDE_COMPONENT_AREA, 450 px) plus a
-fraction-of-largest floor (SLIDE_MIN_COMPONENT_REL_AREA).
+Slide: an absolute floor (MIN_SLIDE_COMPONENT_AREA, 450 px, iteration 027) plus
+a fraction-of-largest floor (SLIDE_MIN_COMPONENT_REL_AREA).
 """
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _kept_areas(out: np.ndarray) -> list[int]:
     return sorted(int(stats[i, cv2.CC_STAT_AREA]) for i in range(1, num))
 
 
-# --- Block absolute floor ------------------------------------------------
+# --- Block absolute floor (iteration 032) ---------------------------------
 
 def test_block_floor_drops_subfloor_speck():
     """A 300 px speck (below 500) is dropped; a 6000 px blob is kept.
@@ -69,7 +69,7 @@ def test_block_floor_keeps_smallest_real_fragment():
     assert out[115, 120] == 255, "1380 px real fragment dropped; floor encroaches on tissue."
 
 
-# --- Block relative floor ------------------------------------------------
+# --- Block relative floor (iteration 036) ---------------------------------
 
 # 490,000 px dominant blob on a 3600x3600 canvas (under BLOCK_AREA_MAX_FRAC).
 # Relative floor at 0.003 = 1,470 px dominates the 500 px absolute floor.
@@ -103,7 +103,9 @@ def test_block_floor_keeps_real_spec_and_drops_edge_artifact():
 def test_block_floor_zero_disables_relative_floor(monkeypatch):
     """Setting the knob to 0.0 keeps every component above the absolute floor."""
     monkeypatch.setattr(segmentation, "BLOCK_MIN_COMPONENT_REL_AREA", 0.0)
-    out = _component_filter(_relative_floor_mask(), min_area=MIN_BLOCK_COMPONENT_AREA, role="block")
+    out = _component_filter(
+        _relative_floor_mask(), min_area=MIN_BLOCK_COMPONENT_AREA, role="block"
+    )
     assert len(_kept_areas(out)) == 3
 
 
@@ -193,6 +195,41 @@ def test_slide_close_kernel_is_ellipse(monkeypatch):
         return original(shape, ksize, *args, **kwargs)
 
     monkeypatch.setattr(segmentation.cv2, "getStructuringElement", recording)
-    segmentation._postprocess(np.zeros((20, 20), dtype=np.uint8), min_area=1, role="slide", close_ksize=9)
+    segmentation._postprocess(
+        np.zeros((20, 20), dtype=np.uint8), min_area=1, role="slide", close_ksize=9
+    )
 
     assert (cv2.MORPH_ELLIPSE, (9, 9)) in captured
+
+
+# --- Block maximum-area guard relative to the cassette window (iteration 078) -
+# Larger-magnification rigs image the cassette at ~2x the frame share, so a
+# frame-fraction cap drops the main tissue piece. With a window, the cap is a
+# fraction of the window area instead.
+
+def _dense_tissue_scene(side: int) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    bgr = np.full((1000, 1000, 3), 230, dtype=np.uint8)
+    bgr[150:150 + side, 150:150 + side] = 20  # near-black dense tissue
+    return bgr, (100, 100, 800, 800)
+
+
+def test_block_window_cap_keeps_tissue_larger_than_frame_cap():
+    """160k px tissue: > 4% of a 1M px frame, < half of a 640k px window."""
+    bgr, window = _dense_tissue_scene(400)
+
+    out = segmentation.segment_tissue(
+        bgr, "block", block_window=window, block_area_reference=1_000_000
+    )
+
+    assert out[350, 350] == 255, "main tissue piece dropped by frame-relative cap"
+
+
+def test_block_window_cap_still_drops_window_sized_components():
+    """A component over BLOCK_AREA_MAX_WINDOW_FRAC of the window is rejected."""
+    bgr, window = _dense_tissue_scene(700)  # 490k px, 77% of window
+
+    out = segmentation.segment_tissue(
+        bgr, "block", block_window=window, block_area_reference=1_000_000
+    )
+
+    assert not np.any(out)

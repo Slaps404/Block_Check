@@ -1,4 +1,4 @@
-"""Tests for the manifest-first pipeline skeleton.
+"""Tests for the manifest-first pipeline skeleton (issue #15).
 
 Tests the external behavior: manifest CSV in -> decision CSV out.
 """
@@ -51,6 +51,7 @@ def test_manifest_drives_end_to_end_run(manifest_csv, tmp_path):
         "block_occupied_fraction", "slide_occupied_fraction",
         "best_angle", "best_flip", "align_soft_iou", "mask_iou",
     } <= fields
+
 
 def test_gate_failed_production_claim_writes_review_with_blank_score(tmp_path):
     block_img = tmp_path / "block.jpg"

@@ -1,4 +1,4 @@
-"""Hybrid Shadow.
+"""TDD coverage for #254: Hybrid Shadow.
 
 A `hybrid_shadow` slide job selects candidates exactly as Hybrid would
 (`ProcessingStore.select_hybrid_candidates`), then runs ONE complete accurate
@@ -13,9 +13,10 @@ This file drives the whole store-side slice through `ProcessingStore` with
 synthetic captures, an injected slide preprocessor, an injected
 `score_cache_builder`, and a stubbed `select_hybrid_candidates`/
 `score_routed_caches` seam -- no camera, no network, no real timing, no real
-descriptor catalog. Candidate selection is hand-authored throughout rather
-than driven through the real Heuristic Candidate Band math, which
-`tests/test_hybrid_slide_queue.py` and `tests/test_candidate_band.py` cover.
+descriptor catalog. Candidate selection is hand-authored throughout (per the
+issue's testing decision) rather than driven through the real Heuristic
+Candidate Band math, which `tests/test_hybrid_slide_queue.py` (#253) and
+`tests/test_candidate_band.py` already cover.
 """
 from __future__ import annotations
 
@@ -49,15 +50,17 @@ CLAIM = "10000001"
 RUNNER_UP = "10000002"  # the true strongest non-claim competitor
 OTHER = "10000003"
 
-# Hand-authored accurate score map: drive the comparison from hand-authored
-# score maps and candidate sets, not the real scorer/descriptor pipeline.
-# CLAIM vs RUNNER_UP sit 0.015 apart (a genuine near-miss under MATCH_MARGIN
-# 0.02, code/constants.py); CLAIM vs OTHER sit 0.80 apart (a clear win once
-# RUNNER_UP is out of the picture).
+# Hand-authored accurate score map (issue's testing decision: drive the
+# comparison from hand-authored score maps and candidate sets, not the real
+# scorer/descriptor pipeline). MATCH_MARGIN is 0.05 (code/constants.py):
+# CLAIM vs RUNNER_UP sit 0.015 apart (a genuine near-miss under the current
+# 0.02 MATCH_MARGIN); CLAIM vs OTHER sit
+# 0.80 apart (a clear win once RUNNER_UP is out of the picture).
 _SCORE_BY_BLOCK = {CLAIM: 0.90, RUNNER_UP: 0.885, OTHER: 0.10}
 # Fraction each block's fixed mask is filled to (see _ValueEncodingBlockPreprocessor
 # below) -- distinct so the fake scorer can tell blocks apart by mask content
-# alone.
+# alone, exactly like tests/test_hybrid_slide_queue.py's own fixture of the
+# same name.
 _FRACTION_BY_BLOCK = {CLAIM: 1.0, RUNNER_UP: 0.875, OTHER: 0.125}
 
 
@@ -85,7 +88,8 @@ class _ValueEncodingBlockPreprocessor:
     so distinct blocks end up with genuinely distinguishable mask content --
     needed because `hybrid_pool()` decompresses fresh array objects on every
     read, so a fake scorer keyed on object identity would not survive the
-    archive round-trip between freeze and the worker's own call.
+    archive round-trip between freeze and the worker's own call (mirrors
+    tests/test_hybrid_slide_queue.py's fixture of the same name).
     """
 
     def __call__(self, capture_path: Path):
@@ -152,7 +156,7 @@ def _freeze_hybrid_session(
 def _stub_selection(candidate_ids: tuple[str, ...], pruned_ids: tuple[str, ...]):
     """A hand-authored, always-valid CandidateSelection: exactly what real
     Hybrid would have selected, with no dependency on the real descriptor
-    catalog/fusion math (covered in tests/test_hybrid_slide_queue.py)."""
+    catalog/fusion math (already covered by #253's own tests)."""
     selection = CandidateSelection(
         claim_id=CLAIM,
         candidate_ids=candidate_ids,
@@ -331,7 +335,7 @@ def test_plain_hybrid_still_scores_only_the_subset_not_the_whole_pool(
 
     row = store.get_slide_capture(session_number, capture_id)
     assert row["job_state"] == "complete"
-    # Plain Hybrid never runs the shadow comparison path at all.
+    # Plain Hybrid never runs the #254 comparison path at all.
     assert row["shadow_comparison_json"] is None
     assert store.get_set(session_number, CLAIM)["verdict"] == "REVIEW"
 

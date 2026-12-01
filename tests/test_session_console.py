@@ -1,5 +1,5 @@
 """Thin command/debug adapter contract: renders events, invokes actions,
-owns no phase or recovery rules of its own."""
+owns no phase or recovery rules of its own (#100)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -243,7 +243,7 @@ def test_render_results_renders_none_claim_score_as_dash():
 
 
 # ---------------------------------------------------------------------------
-# --profile: render_profile_capture_block + format_profile_summary_row
+# --profile (#168): render_profile_capture_block + format_profile_summary_row
 # ---------------------------------------------------------------------------
 
 _PROFILE_FIELDS = {
@@ -290,7 +290,7 @@ _PROFILE_FIELDS_WITH_CONSUMER_SPLIT = {
 
 
 def test_render_profile_capture_block_shows_consumer_split_when_present():
-    """Under --profile, the consumer line explodes into its
+    """#171: under --profile, the consumer line explodes into its
     decode/outbox/send sub-durations when the capture carries them."""
     rendered = render_profile_capture_block(
         _PROFILE_FIELDS_WITH_CONSUMER_SPLIT, slow_threshold_ms=3000
@@ -301,7 +301,7 @@ def test_render_profile_capture_block_shows_consumer_split_when_present():
 
 
 def test_render_profile_capture_block_falls_back_to_plain_consumer_line_when_split_absent():
-    """Regression guard: block-mode captures (no decode stage) keep
+    """#171 regression guard: block-mode captures (no decode stage) keep
     today's plain `consumer: Nms` line untouched."""
     rendered = render_profile_capture_block(_PROFILE_FIELDS, slow_threshold_ms=3000)
 
@@ -320,7 +320,7 @@ _PROFILE_FIELDS_WITH_SETTLING = {
 
 
 def test_render_profile_capture_block_includes_settling_row_with_duration_resets_and_max_motion():
-    """Under --profile, the console block gains a settling row showing
+    """#172: under --profile, the console block gains a settling row showing
     how long the specimen took to stabilize, how many times motion reset the
     stable timer, and the peak motion score seen while settling."""
     rendered = render_profile_capture_block(
@@ -353,7 +353,7 @@ def test_format_profile_summary_row_is_pure_dict_to_row():
 
 
 # ---------------------------------------------------------------------------
-# `motion` console command: render_motion_sample
+# `motion` console command (#169): render_motion_sample
 # ---------------------------------------------------------------------------
 
 

@@ -1,6 +1,7 @@
-"""Characterization coverage for the ``session.workflow`` public import façade.
+"""Characterization coverage for the ``session.workflow`` public import façade (#201).
 
-Locks every symbol imported by production code and tests from the facade.
+Locks every symbol currently imported by production code and tests before
+extraction slices move implementations out of ``workflow.py``.
 """
 from __future__ import annotations
 

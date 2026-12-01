@@ -81,7 +81,7 @@ log = logging.getLogger(__name__)
 
 
 class HybridProfileStatus(TypedDict):
-    """``hybrid_profile_status``'s return shape -- a plain dict at
+    """#258: ``hybrid_profile_status``'s return shape -- a plain dict at
     runtime (so existing callers' ``status["rows"]``/``["queue_count"]`` and
     every test fake's bare dict literal keep working unchanged), but typed
     precisely so callers narrow ``rows``/``queue_count`` correctly instead
@@ -190,13 +190,14 @@ class SessionWorkflow:
         self.camera = camera or _HeadlessPhaseCamera()
         self.slide_decoder = slide_decoder or decode_slide_identity
         self._clock = clock or perf_counter
-        # Only HYBRID/HYBRID_SHADOW take the Hybrid Candidate Pool freeze
-        # branch in `poll_drain`; NORMAL and OPEN_RETRIEVAL do not.
+        # #250: NORMAL (the default) and OPEN_RETRIEVAL make `poll_drain`
+        # behave exactly as it always has -- only HYBRID/HYBRID_SHADOW take
+        # the Hybrid Candidate Pool freeze branch below.
         self.session_mode = session_mode
         self.hybrid_descriptor_names = tuple(hybrid_descriptor_names)
         self.hybrid_candidate_configuration = hybrid_candidate_configuration
         self.last_slide_stage_timings: SlideStageTimings | None = None
-        # Pure in-process flag for "View Results while a slide-capture
+        # #257: pure in-process flag for "View Results while a slide-capture
         # work order is open" -- pause_capture/resume_capture below only ever
         # flip this bool. No store I/O, no job wait/cancel: background
         # scoring and queued jobs are completely unaffected by entering or
@@ -204,8 +205,8 @@ class SessionWorkflow:
         # tools/run_pi_session.py, outside this module) is expected to read
         # this flag before firing an automatic shot; see the methods below.
         self.capture_paused: bool = False
-        # The operator-armed recapture target, in-memory only (no
-        # migration -- see `arm_hybrid_recapture` below for why).
+        # #256 follow-up: the operator-armed recapture target, in-memory
+        # only (no migration -- see `arm_hybrid_recapture` below for why).
         # Read-and-cleared by the NEXT `capture_slide` call, matching or
         # not, so a stale arm can never survive past one physical capture.
         # Lost on restart exactly like `capture_paused` above; the operator
@@ -218,7 +219,7 @@ class SessionWorkflow:
             # (and, over the wire, absent) on the Pi. Only fall back to it
             # when `store` really is the local `ProcessingStore` test seam --
             # detected structurally via `.root`, not an isinstance check on
-            # `RemoteProcessingStore` (that would import remote_store here
+            # `RemoteProcessingStore` (that would import transport.remote here
             # and risk a cycle). See ADR 0002 boundary rule #1: framing
             # calibration is Pi-local, `store.root` never crosses the wire.
             root = getattr(self.store, "root", None)
@@ -310,7 +311,7 @@ class SessionWorkflow:
             f"{snapshot.preprocessing_pending} preprocessing jobs pending; "
             f"{snapshot.unresolved_blocks} blocks unresolved",
         )
-        # HYBRID/HYBRID_SHADOW freeze the Hybrid Candidate Pool (or, on
+        # #250: HYBRID/HYBRID_SHADOW freeze the Hybrid Candidate Pool (or, on
         # <2 usable blocks, bounce back to the blocks phase) instead of the
         # unconditional try_enter_slides transition every other mode uses.
         # `freeze_hybrid_pool` never raises at all -- an unknown session
@@ -354,14 +355,14 @@ class SessionWorkflow:
     ) -> SlideQRResult:
         """Persist and decode one still requested by the settled-slide lifecycle.
 
-        ``profile`` mirrors ``publish_scanned_block``'s own ``profile``
+        ``profile`` (#258) mirrors ``publish_scanned_block``'s own ``profile``
         parameter for blocks: threaded straight through to
         ``PiOutbox.publish_slide`` regardless of ``result.success``, so an
         unreadable slide's outbox entry still carries the flag durably (the
         main computer's own ``record_slide_capture`` is what actually gates
         collection on an accepted, in-pool Hybrid claim).
 
-        Read-and-clear whatever ``arm_hybrid_recapture``
+        #256 follow-up: read-and-clear whatever ``arm_hybrid_recapture``
         armed, BEFORE this capture's outcome is even known. This is the ONE
         place a physical capture is routed: the durable outbox entry below
         carries the result as ``supersedes`` so ``PiOutbox.replay_slides``
@@ -380,11 +381,11 @@ class SessionWorkflow:
         if scanned_payload is not None:
             # Intentionally skips both the raster decode and its readability
             # guard: identity resolves from the payload alone, so an
-            # unreadable/missing still does not raise here. The still is
+            # unreadable/missing still no longer raises here. The still is
             # still durably queued to this machine's outbox first; an
             # unreadable image is caught by the main computer's own
             # `record_slide_capture` readability guard when the capture is
-            # replayed (ADR-0014).
+            # replayed (ADR-0014 / #185).
             started = self._clock()
             result = scanner_identity(scanned_payload)
         else:
@@ -627,7 +628,7 @@ class SessionWorkflow:
     def retry_hybrid_slide(
         self, capture_id: str, *, request_id: str | None = None,
     ) -> bool:
-        """Operator-triggered retry of a Hybrid Processing Error --
+        """#256: operator-triggered retry of a Hybrid Processing Error --
         re-runs scoring against the durably saved capture, no new photo."""
         return self.store.retry_hybrid_slide(
             self.session.number, capture_id, request_id=request_id,
@@ -644,7 +645,7 @@ class SessionWorkflow:
         request_id: str | None = None,
         source_token: str | None = None,
     ) -> RecaptureOutcome:
-        """An accepted recapture. Supersedes `superseded_capture_id`
+        """#256: an accepted recapture. Supersedes `superseded_capture_id`
         only when `result`'s decoded claim matches its own claimed block."""
         return self.store.recapture_hybrid_slide(
             self.session.number, superseded_capture_id, source,
@@ -653,7 +654,7 @@ class SessionWorkflow:
         )
 
     def arm_hybrid_recapture(self, capture_id: str) -> None:
-        """Arm the runtime so the next captured slide routes
+        """#256 follow-up: arm the runtime so the next captured slide routes
         through `recapture_hybrid_slide` for `capture_id` instead of the
         ordinary `record_slide_capture` path.
 
@@ -688,7 +689,7 @@ class SessionWorkflow:
         self._pending_recapture_capture_id = capture_id
 
     def disarm_hybrid_recapture(self) -> None:
-        """Cancel a pending Hybrid recapture arm.
+        """Cancel a pending #256 follow-up recapture arm.
 
         A harmless no-op when nothing is armed -- mirrors `resume_capture`'s
         own unconditional-clear shape. Exists so an operator who armed by
@@ -699,7 +700,7 @@ class SessionWorkflow:
         self._pending_recapture_capture_id = None
 
     def pause_capture(self) -> None:
-        """Entering Results while a slide-capture work order is open
+        """#257: entering Results while a slide-capture work order is open
         pauses AUTOMATIC CAPTURE ONLY. Sets the `capture_paused` in-process
         flag the capture loop is expected to honor before firing an
         automatic shot; touches no store/job state, so background scoring
@@ -707,14 +708,14 @@ class SessionWorkflow:
         self.capture_paused = True
 
     def resume_capture(self) -> None:
-        """Clear the capture pause (Go Back from Results). Does not
+        """Clear the #257 capture pause (Go Back from Results). Does not
         finish the work order, end the session, or otherwise touch the
         durable bracket/session state -- resuming is purely re-arming the
         same flag `pause_capture` set."""
         self.capture_paused = False
 
     def results_status(self) -> dict[str, object]:
-        """The kiosk relay's live-results seam. Wraps the
+        """#153/#252: the kiosk relay's live-results seam. Wraps the
         session's results source into the ``{"work_orders": (...),
         "rows": [...]}`` shape ``KioskRelay._results_status()`` reads.
 
@@ -772,7 +773,7 @@ class SessionWorkflow:
         return {"work_orders": work_orders, "rows": enriched}
 
     def hybrid_profile_status(self, *, now_ns: int) -> HybridProfileStatus:
-        """The ONE shared source both the kiosk relay and the console
+        """#258: the ONE shared source both the kiosk relay and the console
         read for ``--profile`` Hybrid queue/timing display -- projects
         ``ProcessingStore.list_hybrid_profile_rows`` through
         ``session.profile_report.project_profile_rows`` into the display-
@@ -811,14 +812,14 @@ class SessionWorkflow:
         return {"queue_count": queue_count, "rows": rows}
 
     def results_evidence_bytes(self, path: str) -> bytes | None:
-        """Read-only JPEG bytes for ``GET /results-evidence``."""
+        """Read-only JPEG bytes for ``GET /results-evidence`` (#236)."""
         remote_reader = getattr(self.store, "results_evidence_bytes", None)
         if callable(remote_reader):
             return remote_reader(self.session.number, path)
         return self.inspection_sheet_bytes(path)
 
     def inspection_sheet_bytes(self, path: str) -> bytes | None:
-        """Read-only contact-sheet PNG bytes for
+        """#153/#151: read-only contact-sheet PNG bytes for
         ``KioskRelay.inspection_sheet_bytes``'s degrading getattr+callable
         seam. Mirrors the simplicity of ``review_still_jpeg`` -- a bare read,
         None on any OS-level failure (missing file, bad path) rather than
@@ -850,6 +851,28 @@ class SessionWorkflow:
             ) + tuple(
                 capture.capture_id for capture in self.outbox.pending_slides()
             ) + self.outbox.invalid_entries() + self.outbox.invalid_slide_entries(),
+        )
+
+    def start_session(self) -> SessionWorkflow:
+        """Attach a fresh run only after the current run is fully finalized.
+
+        Repeated start requests on an active run reuse it. A new workflow
+        preserves deployment settings but owns fresh calibration/recovery state.
+        """
+        if self.snapshot().phase != "finalized":
+            return self
+        session = self.store.start_session(
+            started_at=datetime.now(timezone.utc),
+            session_mode=self.session_mode.value,
+        )
+        return SessionWorkflow(
+            session=session, store=self.store, outbox=self.outbox,
+            transport=self.transport, camera=self.camera,
+            framing_calibration=self.framing_calibration,
+            slide_decoder=self.slide_decoder, clock=self._clock,
+            session_mode=self.session_mode,
+            hybrid_descriptor_names=self.hybrid_descriptor_names,
+            hybrid_candidate_configuration=self.hybrid_candidate_configuration,
         )
 
     def end_session(self, *, confirm: bool) -> WorkflowSnapshot:

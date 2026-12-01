@@ -1,4 +1,4 @@
-"""Camera/runtime contract tests that never import Picamera2."""
+"""Camera/runtime contract tests that never import Picamera2 (issue #85)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -227,7 +227,7 @@ def test_capture_records_stage_timing_metadata(tmp_path):
 
 
 def test_capture_records_consumer_decode_outbox_send_ms_when_present(tmp_path):
-    """Slide consumer sub-durations become int-ms metadata keys."""
+    """#171: slide consumer sub-durations become int-ms metadata keys."""
     def consumer(_record):
         return SimpleNamespace(
             success=True, decode_ms=12.4, outbox_ms=7.6, send_ms=41.2
@@ -247,7 +247,7 @@ def test_capture_records_consumer_decode_outbox_send_ms_when_present(tmp_path):
 
 
 def test_capture_omits_consumer_split_keys_when_consumer_result_lacks_them(tmp_path):
-    """A plain consumer result only gets the `consumer_ms` key."""
+    """#171: a plain consumer result only gets the `consumer_ms` key."""
     controller = _controller(
         _ready_slide_session(), tmp_path,
         capture_consumer=lambda _record: SimpleNamespace(success=True),

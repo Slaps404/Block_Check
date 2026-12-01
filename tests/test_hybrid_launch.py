@@ -1,4 +1,4 @@
-"""Hybrid-specific launch behavior.
+"""Hybrid-specific launch behavior (#247, #249, #250, #269).
 
 Generic flag plumbing (argparse, launcher parse/forward, mode labels) for
 --hybrid/--hybrid-shadow lives in test_launch_flags.py. This file covers what
@@ -64,7 +64,7 @@ def test_main_rejects_conflicting_scoring_mode_flags_before_any_side_effect(
 
 
 # --------------------------------------------------------------------------
-# The loaded descriptor recipe must reach SessionWorkflow, which threads
+# #250: the loaded descriptor recipe must reach SessionWorkflow, which threads
 # it to ProcessingStore.freeze_hybrid_pool via poll_drain.
 # --------------------------------------------------------------------------
 
@@ -103,7 +103,7 @@ def test_main_normal_mode_threads_empty_descriptor_names(monkeypatch):
 
 
 # --------------------------------------------------------------------------
-# The Pi's resolved mode and the durable sessions.session_mode
+# #269 hardening: the Pi's resolved mode and the durable sessions.session_mode
 # must never silently disagree. main() hard-refuses before the camera opens.
 # --------------------------------------------------------------------------
 
@@ -121,11 +121,11 @@ def test_main_refuses_to_start_on_session_mode_mismatch(
     captured = patch_main_dependencies(monkeypatch, durable_session_mode="normal")
     config_path = write_hybrid_config(tmp_path / "handoff.json")
 
-    import picamera2_adapter  # noqa: WPS433 -- delayed import target in main()
+    import camera_process  # noqa: WPS433 -- delayed import target in main()
 
     camera_opened: list[bool] = []
     monkeypatch.setattr(
-        picamera2_adapter, "Picamera2Adapter", lambda: camera_opened.append(True) or None
+        camera_process, "ProcessCameraAdapter", lambda: camera_opened.append(True) or None
     )
 
     argv = [*BASE_ARGV, mode_flag, "--hybrid-config", str(config_path)]
@@ -156,7 +156,7 @@ def test_main_starts_normally_when_resolved_mode_matches_durable_mode(
 
 
 # --------------------------------------------------------------------------
-# A bad Hybrid Configuration blocks --hybrid/--hybrid-shadow startup
+# #249: a bad Hybrid Configuration blocks --hybrid/--hybrid-shadow startup
 # before any side effect; NORMAL/OPEN_RETRIEVAL never load it.
 # --------------------------------------------------------------------------
 
@@ -225,8 +225,8 @@ def test_main_hybrid_blocks_startup_on_bad_config_before_any_side_effect(
 
 
 def test_real_cli_exits_2_with_message_not_traceback_on_malformed_handoff(tmp_path):
-    """A bare ValueError/TypeError must not escape main()'s
-    HybridConfigurationError handler as a traceback at exit 1. Only a
+    """F1 (#249 review): a bare ValueError/TypeError once escaped main()'s
+    HybridConfigurationError handler, printing a traceback at exit 1. Only a
     real subprocess sees the process exit code and stderr traceback; the other
     malformed shapes run in-process above."""
     payload = valid_synthetic_hybrid_config_payload()
@@ -321,7 +321,7 @@ def test_pi_capture_runtime_resolves_session_mode(tmp_path, mode_kwargs, expecte
 
 # --------------------------------------------------------------------------
 # tools/run_receiver.py: mode flags resolve into store.start_session(
-# session_mode=...), the traced path to the durable column.
+# session_mode=...), #269's traced path to the durable column.
 # --------------------------------------------------------------------------
 
 

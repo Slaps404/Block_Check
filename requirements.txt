@@ -21,3 +21,5 @@ gpiozero>=2.0
 flake8>=7.0
 # Optional — used by QR tests to generate synthetic QR fixtures.
 qrcode>=7.4
+shapely>=2.0
+mcp>=2.0

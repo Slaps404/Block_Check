@@ -1,6 +1,7 @@
-"""Outbound capture transport: Pi outbox publication and HTTP client."""
+"""Outbound capture transport: Pi outbox publication and HTTP client (#201 slice 3)."""
 from __future__ import annotations
 
+import csv
 import hashlib
 import json
 import os
@@ -118,7 +119,7 @@ class PiOutbox:
     ) -> OutboxSlide:
         """Durably publish a slide and decode audit before any HTTP attempt.
 
-        ``supersedes`` is the armed-recapture tag: when set,
+        ``supersedes`` (#256 follow-up) is the armed-recapture tag: when set,
         it names the existing Hybrid slide capture this NEW capture should
         replace once replayed (see ``replay_slides``). Baked into the durable
         metadata at publish time so it survives a crash before replay, same
@@ -138,7 +139,7 @@ class PiOutbox:
             "capture_id": capture_id, "path": path.name, "checksum": checksum,
             "captured_at": utc.isoformat(), "result": store_wire.encode(result),
             "duration_ms": float(duration_ms), "state": "pending",
-            # Thread the --profile gate across the durable outbox
+            # #258: thread the --profile gate across the durable outbox
             # entry, mirroring publish_block's own "profile" metadata key,
             # so a crash between this write and replay_slides still recovers
             # the flag from disk rather than silently dropping it to False.
@@ -201,7 +202,7 @@ class PiOutbox:
     def replay_slides(self, session_number: int, store: object) -> tuple[str, ...]:
         """Replay durable slide captures FIFO; leave failures pending.
 
-        A slide durably tagged ``supersedes`` (an
+        A slide durably tagged ``supersedes`` (#256 follow-up -- an
         operator-armed recapture, see ``SessionWorkflow.
         arm_hybrid_recapture``) replays through ``store.
         recapture_hybrid_slide`` instead of the ordinary ``store.
@@ -386,6 +387,69 @@ def open_saved_image(path: Path) -> None:
         return
 
 
+SNAP_MANIFEST_COLUMNS = (
+    "captured_at", "image_path", "file_name", "variant",
+    "block_id", "tissue", "light_angle", "lights_on", "note", "camera_angle",
+)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9-]+", "-", text.strip()).strip("-")[:32]
+
+
+def _snap_meta_name_part(meta: Mapping[str, str]) -> str:
+    """``_<tissue>_<angle>deg`` from meta; empty parts are skipped."""
+    parts = []
+    tissue = _slug(meta.get("tissue", ""))
+    if tissue:
+        parts.append(tissue)
+    angle = _slug(meta.get("light_angle", ""))
+    if angle:
+        parts.append(angle + "deg" if angle.isdigit() else angle)
+    camera = _slug(meta.get("camera_angle", ""))
+    if camera:
+        parts.append("cam" + camera + "deg")
+    return "".join(f"_{part}" for part in parts)
+
+
+def _append_snap_manifest(dest, path, now, label, note, meta) -> None:
+    """One row per saved image; header written when the file is new."""
+    manifest = dest / "manifest.csv"
+    if manifest.exists():
+        with manifest.open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            columns = reader.fieldnames or []
+            rows = list(reader) if "camera_angle" not in columns else None
+        if rows is not None:
+            # Upgrade older manifests before appending, keeping prior captures.
+            upgraded = manifest.with_name(f"manifest-{uuid4().hex}.tmp")
+            try:
+                with upgraded.open("w", newline="", encoding="utf-8") as handle:
+                    writer = csv.DictWriter(handle, fieldnames=SNAP_MANIFEST_COLUMNS)
+                    writer.writeheader()
+                    writer.writerows(rows)
+                upgraded.replace(manifest)
+            finally:
+                upgraded.unlink(missing_ok=True)
+    new_file = not manifest.exists()
+    with manifest.open("a", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=SNAP_MANIFEST_COLUMNS)
+        if new_file:
+            writer.writeheader()
+        writer.writerow({
+            "captured_at": now.isoformat(timespec="seconds"),
+            "image_path": str(path.resolve()),
+            "file_name": path.name,
+            "variant": label or "",
+            "block_id": meta.get("block_id", ""),
+            "tissue": meta.get("tissue", ""),
+            "light_angle": meta.get("light_angle", ""),
+            "camera_angle": meta.get("camera_angle", ""),
+            "lights_on": meta.get("lights_on", ""),
+            "note": note or "",
+        })
+
+
 def save_debug_snap(
     body: bytes,
     *,
@@ -393,21 +457,27 @@ def save_debug_snap(
     open_image: bool = False,
     label: str | None = None,
     note: str | None = None,
+    meta: Mapping[str, str] | None = None,
 ) -> Path:
     """Write one labeled or unlabeled debug PNG under dest_dir.
 
-    A non-empty ``note`` is saved beside it as ``<same name>.txt``.
+    A non-empty ``note`` is saved beside it as ``<same name>.txt``. With
+    ``meta``, tissue/angle join the filename and a row goes to manifest.csv.
     """
     dest = Path(dest_dir) if dest_dir is not None else default_debug_snap_dir()
     dest.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    now = datetime.now(timezone.utc)
+    stamp = now.strftime("%Y%m%d_%H%M%S")
     if label is not None and re.fullmatch(r"[A-Za-z0-9_-]{1,32}", label) is None:
         raise ValueError("debug snap label must contain only letters, numbers, _ or -")
+    meta_part = _snap_meta_name_part(meta or {})
     label_part = f"_{label}" if label is not None else ""
-    path = dest / f"snap_{stamp}{label_part}_{uuid4().hex[:8]}.png"
+    path = dest / f"snap_{stamp}{meta_part}{label_part}_{uuid4().hex[:8]}.png"
     path.write_bytes(body)
     if note:
         path.with_suffix(".txt").write_text(note + "\n", encoding="utf-8")
+    if meta is not None:
+        _append_snap_manifest(dest, path, now, label, note, meta)
     if open_image:
         open_saved_image(path)
     return path.resolve()
@@ -457,6 +527,7 @@ class HttpCaptureClient:
         label: str | None = None,
         open_image: bool | None = None,
         note: str | None = None,
+        meta: Mapping[str, str] | None = None,
     ) -> str:
         """POST a debug still to /debug/snap; return the laptop saved path.
 
@@ -472,6 +543,8 @@ class HttpCaptureClient:
         if note:
             # Headers are latin-1 only; percent-encode so any text survives.
             headers["X-Debug-Snap-Note"] = quote(note)
+        if meta is not None:
+            headers["X-Debug-Snap-Meta"] = quote(json.dumps(dict(meta)))
         request = Request(
             f"{self.base_url}/debug/snap",
             data=Path(path).read_bytes(),
@@ -490,7 +563,7 @@ class HttpCaptureClient:
         return str(saved)
 
     def upload_profile_curve(self, session_number: int, path: str | Path) -> str:
-        """POST the Pi-local motion curve into the session bundle.
+        """POST the Pi-local motion curve into the session bundle (#172).
 
         Mirrors `debug_snap`'s raw-bytes upload idiom; called once from
         `PiCaptureRuntime.end_session` after the local writer is flushed.

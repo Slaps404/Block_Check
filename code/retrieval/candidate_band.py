@@ -1,4 +1,4 @@
-"""Heuristic Candidate Band: cheap, alignment-free pool ranking.
+"""Heuristic Candidate Band: cheap, alignment-free pool ranking (issue #253).
 
 Ranks a frozen Hybrid Candidate Pool's blocks against one slide using only
 cheap, alignment-free descriptor comparisons (`retrieval.invariant_descriptors
@@ -9,14 +9,14 @@ the caller a structural record of what happened -- never a bare list of ids.
 Pure data in, frozen-dataclass out: no cv2/numpy image work, no I/O, no store
 access, no logging. Callers build one `SpecimenFingerprint` per block/slide
 from data already computed on the production scoring path (`build_locked
-_score_cache`'s `normalized_mask.mean()` for `occupied_fraction`, `retrieval
+_score_cache`'s `normalized_mask.mean()` for `occupied_fraction`, `verify
 .invariant_descriptors.build_descriptor_values` for `descriptor_values`) --
 this module never builds a mask or a descriptor itself.
 
 Recall target -- read before wiring this into anything
 ----------------------------------------------------------------------------
 The barcode-claimed block is ALWAYS inserted into accurate scoring separately
-from the band (CONTEXT.md "Out-of-Pool Claim"/"Hybrid Reranking"):
+from the band (CONTEXT.md "Out-of-Pool Claim"/"Hybrid Reranking"; #245/#253):
 its recall is guaranteed by construction here, via `CandidateSelection
 .accurate_scoring_ids` (`candidate_ids` unioned with `claim_id`), not by a
 caller convention a later edit could quietly drop. `claim_id` never appears
@@ -60,15 +60,18 @@ from retrieval.invariant_descriptors import (
     descriptor_catalog,
 )
 
+# ---------------------------------------------------------------------------
 # UNCALIBRATED HYPOTHESIS -- every weight, weight set, gap fraction, and floor
-# below is a placeholder. No real calibration data exists: the only run so far
-# is a 2-block/2-slide smoke test whose recall@1 = 1.0 is meaningless with one
-# possible competitor. What would validate these: a retrieval proof of concept
-# run across many multi-block work orders, measuring Heuristic Competitor
-# Coverage (CONTEXT.md) for the strongest non-claim competitor specifically,
-# not overall recall. Tune by editing this block only -- every public function
-# below takes these as keyword defaults, never as inline literals, so tuning
-# never requires touching logic.
+# below is a placeholder. No real calibration data exists: issue #242's only
+# committed artifact is a 2-block/2-slide smoke test
+# (`outputs/issue242_qa_smoke/report.md`) whose recall@1 = 1.0 is meaningless
+# with one possible competitor. What would validate these: a real #242
+# retrieval proof of concept run across many multi-block work orders,
+# measuring Heuristic Competitor Coverage (CONTEXT.md) for the strongest
+# non-claim competitor specifically, not overall recall. Tune by editing this
+# block only -- every public function below takes these as keyword defaults,
+# never as inline literals, so tuning never requires touching logic.
+# ---------------------------------------------------------------------------
 
 SIZE_SIGNAL_WEIGHT = 0.20
 """Standalone weight for the occupied-fraction size_signal ranking term.
@@ -77,7 +80,7 @@ Today `score_routed_caches` (verify/scorer.py) computes this same value
 (`min(block_fraction, slide_fraction)`) only to gate mask_iou vs point_layout
 for one already-claimed pair, and `global_morphology_v1` dilutes an
 occupied-fraction dimension to one-in-ten alongside eccentricity/solidity.
-Lab mechanism-label evidence shows it separates all 41 corpus pairs by
+Lab mechanism-label evidence (vault) shows it separates all 41 corpus pairs by
 a 4.7x empty gap (0.0058-0.0236 sparse vs 0.1106-0.3602 dense) -- the
 best-validated cheap axis in this codebase -- which justifies pulling it out
 as its own weighted rank-fusion term instead of leaving it buried. Weighted
@@ -114,25 +117,25 @@ SPARSE_DESCRIPTOR_WEIGHTS: Mapping[str, float] = {
     "component_area_histogram_v1": 0.20,
     "global_morphology_v1": 0.15,
     "radial_foreground_histogram_v1": 0.05,
-    # Remaining descriptors share 0.05 combined.
+    # Remaining descriptors share 0.05 combined, per the approved design.
     "boundary_radius_histogram_v1": 0.0125,
     "distance_transform_histogram_v1": 0.0125,
     "fourier_radial_power_v1": 0.0125,
     "hu_absolute_moments_v1": 0.0125,
 }
 """Sparse (point_layout-routed) rank-fusion weights: rank by component
-constellation. Lab mechanism-label evidence records zero orphan
+constellation. Lab mechanism-label evidence (vault) records zero orphan
 fragments across the 7 esophagus true pairs, so component descriptors are
 reliable precisely where sparse routes."""
 
 DENSE_GAP_FRACTION = 0.40
 SPARSE_GAP_FRACTION = 0.65
 """Relative score-gap fraction of the observed fused-score range, per shape
-class. Sparse is wider: lab mechanism-label evidence shows sparse/esophagus
-accurate-metric margins are the thinnest in the corpus (-0.0048 to +0.09)
-versus dense mask_iou margins mostly +0.18 to +0.34, so an uncertain sparse
-heuristic must widen its band further to avoid pruning a genuine near-tie
-competitor."""
+class. Sparse is wider: lab mechanism-label evidence (vault) shows sparse/
+esophagus accurate-metric margins are the thinnest in the corpus (set 018:
+-0.0048, 014: +0.0022, 019: +0.09) versus dense mask_iou margins mostly +0.18
+to +0.34, so an uncertain sparse heuristic must widen its band further to
+avoid pruning a genuine near-tie competitor."""
 
 DENSE_FLOOR_FRACTION = 0.25
 DENSE_FLOOR_MINIMUM = 3
@@ -171,10 +174,11 @@ class SpecimenFingerprint:
 
 @dataclass(frozen=True)
 class ScoreBand:
-    """Port of `tools/scoring_diagnostics/candidate_retrieval_analysis
-    .adaptive_candidate_band`'s return shape. Copied, not imported:
+    """Faithful port of `tools/scoring_diagnostics/candidate_retrieval_analysis
+    .adaptive_candidate_band`'s return shape (issue #246 precedent: relocate
+    a diagnostics-proven pure function into `code/verify`, do not import it --
     `tests/test_architecture_boundaries.py` forbids `code/` importing `tools`,
-    including by the bare module name `tests/conftest.py` puts on `sys.path`.
+    including by the bare module name `tests/conftest.py` puts on `sys.path`).
     """
 
     members: tuple[str, ...]
@@ -246,7 +250,7 @@ def route_shape_class(
     fraction to take a min against yet -- and CONTEXT.md's "Heuristic Router"
     is explicitly a slide-level choice, not a pair-level one
     (`_Avoid_: pair-level routing that mixes uncalibrated score scales`).
-    Lab mechanism-label evidence shows the dense/sparse split is clean
+    Lab mechanism-label evidence (vault) shows the dense/sparse split is clean
     on EACH side independently, not only the min: esophagus (sparse) sits
     0.0058-0.0236 on both block and slide sides; every other tissue (dense)
     sits 0.1106-0.3602 on both sides. Routing on the slide's own occupied
@@ -269,7 +273,7 @@ def adaptive_score_band(
     """Select all candidates within ``gap`` of the maximum score.
 
     Faithful port of `tools/scoring_diagnostics/candidate_retrieval_analysis
-    .adaptive_candidate_band` -- same behavior. The claim is
+    .adaptive_candidate_band` -- same behavior, unchanged. The claim is
     deliberately excluded here: callers insert it into the accurate rerank
     set independently (`CandidateSelection.accurate_scoring_ids`), so it can
     never be pruned or consume a band slot.
@@ -591,8 +595,8 @@ def select_configured_candidate_band(
     """Select using the architecture and score-gap thresholds in the handoff.
 
     This is deliberately separate from :func:`select_candidate_band`: that
-    function is the uncalibrated rank-fusion hypothesis.  A handoff instead
-    records the diagnostic architecture and its *absolute*
+    function is the earlier uncalibrated rank-fusion hypothesis.  A #249
+    handoff instead records the diagnostic architecture and its *absolute*
     comparator-score gap(s), so treating those values as rank-fusion fractions
     would silently change the calibration's meaning.
 

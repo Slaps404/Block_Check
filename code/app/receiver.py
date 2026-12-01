@@ -2,9 +2,9 @@
 
 The receiver (``LoopbackCaptureReceiver``) defaults to loopback for tests. In a
 live session it must bind to the processing computer's dedicated static address
-so the Pi can reach it, and *only* that interface. Binding to a concrete host
-IP is what enforces "only": the socket then listens on
-that address alone, not on Wi-Fi or any other interface.
+so the Pi at 192.168.50.2 can reach it, and *only* that interface (issue #101
+AC#1). Binding to a concrete host IP is what enforces "only": the socket then
+listens on that address alone, not on Wi-Fi or any other interface.
 
 Usage (processing computer, PowerShell):
     .\\venv\\Scripts\\python.exe tools\\run_receiver.py --root outputs\\live_session ^
@@ -107,10 +107,12 @@ def main() -> int:
         print("Pass only one of --start-session or --resume.", file=sys.stderr)
         return 2
 
-    # This is the only place the session mode reaches the durable
-    # sessions.session_mode column: run_pi_session.py only resumes an
-    # already-created session. Resolve/reject the mode before any store or
-    # camera side effect, the same way run_pi_session.py does.
+    # #269: the real, traced path for the mode to reach the durable
+    # sessions.session_mode column -- run_pi_session.py never creates the
+    # session (it only calls resume_session against an already-created one);
+    # this direct, same-process store.start_session call is the one place
+    # that does. Resolved/rejected the same way run_pi_session.py already
+    # does, before any store/camera side effect.
     try:
         session_mode = resolve_session_mode(
             open_retrieval=args.open_retrieval,

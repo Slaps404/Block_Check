@@ -1,13 +1,14 @@
-"""An accepted, in-pool Hybrid slide leaves the
+"""TDD coverage for #252: an accepted, in-pool Hybrid slide leaves the
 operator's critical path immediately, gets scored in the background against
 its ENTIRE frozen Hybrid Candidate Pool, and its slide_captures row resolves
 in place -- `job_state` durably tracking `queued -> preparing -> scoring ->
 complete|error`.
 
-A successful, in-pool Hybrid claim (`stamped_work_order_id is not None`, not
-an Out-of-Pool Claim) matches neither `record_slide_capture`'s unstamped
-inline-resolve branch nor its out-of-pool REVIEW branch, so it needs its own
-background job. This file drives the whole store-side slice through `ProcessingStore` with synthetic
+This is the "hole" `record_slide_capture`'s existing dispatch fork left open:
+a successful, in-pool Hybrid claim (`stamped_work_order_id is not None`, not
+an Out-of-Pool Claim -- #251) matched neither the unstamped inline-resolve
+branch nor the out-of-pool REVIEW branch, so nothing happened. This file
+drives the whole store-side slice through `ProcessingStore` with synthetic
 captures, an injected slide preprocessor, and an injected `score_cache_builder`
 -- no camera, no network, no real timing (`Event`-based blocking stands in
 for "the job is genuinely still running" wherever a test needs that proof).
@@ -46,10 +47,10 @@ from store_harness import (  # noqa: F401
 )
 
 
-# The real dense-shape descriptor names (weight > 0), so a pool built
+# #253: the real dense-shape descriptor names (weight > 0), so a pool built
 # with this recipe never hits `select_candidate_band`'s missing-descriptor
-# fallback -- unlike the harness `_DESCRIPTOR_NAMES`, which deliberately
-# uses a name outside the real catalog.
+# fallback -- unlike this file's `_DESCRIPTOR_NAMES`/`_IdenticalFingerprintBuilder`
+# fixture above, which deliberately uses a name outside the real catalog.
 _DENSE_CATALOG_DESCRIPTOR_NAMES = tuple(
     name for name, weight in DENSE_DESCRIPTOR_WEIGHTS.items() if weight > 0
 )
@@ -251,7 +252,8 @@ def test_identity_mismatch_yields_review_not_error(tmp_path, monkeypatch):
     assert freeze_result.frozen is True
 
     # Fake the module-level scorer (imported directly into
-    # `session.processing_store`) to discriminate purely on the pool block's OWN mask mean
+    # `session.processing_store`, mirrors this file's other "spy/fake the
+    # seam" tests) to discriminate purely on the pool block's OWN mask mean
     # -- never the slide -- so the higher-fill block deterministically
     # outscores the claimed (lower-fill) one.
     def fake_score_routed_caches(block, slide, **kwargs):
@@ -371,12 +373,12 @@ _OLDEST_SLIDE_CAPTURES_SCHEMA = """CREATE TABLE slide_captures (
 )"""
 
 _MIGRATED_SLIDE_CAPTURE_COLUMNS = {
-    "job_state",
+    "job_state",  # #252
     "top_score", "runner_up_score", "match_margin",  # score audit
-    "candidate_selection_json",
-    "shadow_comparison_json",
-    "priority",
-    "profile_enabled", "profile_queued_ns", "profile_current_stage",
+    "candidate_selection_json",  # #253
+    "shadow_comparison_json",  # #254
+    "priority",  # #255
+    "profile_enabled", "profile_queued_ns", "profile_current_stage",  # #258
     "profile_stage_ms_json", "profile_total_ms", "profile_shadow",
 }
 
@@ -442,7 +444,8 @@ def test_oldest_slide_captures_schema_is_migrated_and_recovers_a_job(tmp_path):
 
 def test_normal_mode_slide_leaves_job_state_null(tmp_path):
     """NORMAL mode, no work order bracket (`stamped_work_order_id` stays
-    None) -- the immediate `resolve_claim` path: no job, no job_state."""
+    None) -- the pre-#251/#252 immediate `resolve_claim` path. Must remain
+    exactly unaffected: no job, no job_state."""
     store = _make_store(tmp_path)
     session = store.start_session(started_at=STARTED_AT, session_mode="normal")
     store.begin_block_drain(session.number)
@@ -457,8 +460,8 @@ def test_normal_mode_slide_leaves_job_state_null(tmp_path):
     row = store.get_slide_capture(session.number, capture_id)
     assert row["job_state"] is None
     assert row["verdict"] == "REVIEW"  # immediate identity-lookup REVIEW, unaffected
-    # NORMAL never runs `_score_hybrid_slide`/`select_hybrid_candidates`
-    # at all, so the audit column stays untouched here too.
+    # #253: NORMAL never runs `_score_hybrid_slide`/`select_hybrid_candidates`
+    # at all, so the new audit column stays untouched here too.
     assert row["candidate_selection_json"] is None
 
 
@@ -537,7 +540,7 @@ def test_finish_work_order_and_new_work_order_do_not_wait_on_outstanding_hybrid_
 
 
 # ---------------------------------------------------------------------------
-# 10. Heuristic Candidate Band wiring.
+# 10. #253 Heuristic Candidate Band wiring.
 # ---------------------------------------------------------------------------
 
 
@@ -545,9 +548,9 @@ def _freeze_dense_pool_with_real_descriptors(
     store: ProcessingStore, session_number: int, block_fill_values: dict[str, int],
 ) -> int:
     """Freeze a pool using the REAL production descriptor catalog (dense
-    weight set) rather than the fake `_DESCRIPTOR_NAMES` -- so
+    weight set) rather than this file's fake `_DESCRIPTOR_NAMES` -- so
     `select_candidate_band` never hits its missing-descriptor fallback and
-    tests can prove genuine pruning, not just the safety net.
+    this file can prove genuine #253 pruning, not just the safety net.
     """
     work_order_id = store.start_work_order(session_number)
     for block_id, fill_value in block_fill_values.items():
@@ -570,7 +573,7 @@ def _freeze_dense_pool_with_real_descriptors(
 def test_only_the_banded_subset_is_accurately_scored_and_selection_is_persisted(
     tmp_path, monkeypatch,
 ):
-    """Prove the scorer runs for
+    """#253: the whole point of the issue -- prove the scorer runs for
     strictly FEWER blocks than the full pool once the real (non-fake)
     descriptor catalog lets `select_candidate_band` actually prune, and that
     the selection is durably persisted so a pruned block is distinguishable
@@ -662,7 +665,7 @@ def test_only_the_banded_subset_is_accurately_scored_and_selection_is_persisted(
 
 
 def test_claim_is_scored_even_when_it_would_rank_dead_last(tmp_path, monkeypatch):
-    """`accurate_scoring_ids` structurally always includes the claim,
+    """#253: `accurate_scoring_ids` structurally always includes the claim,
     regardless of its heuristic rank. Build the claim as the block LEAST
     like the slide (it would rank dead last among the pool if it were ever
     ranked) and confirm it is still scored -- not silently dropped."""
@@ -711,7 +714,7 @@ def test_claim_is_scored_even_when_it_would_rank_dead_last(tmp_path, monkeypatch
 def test_selection_failure_falls_back_to_complete_pool_scoring_not_error(
     tmp_path, monkeypatch,
 ):
-    """Blast radius: candidate selection raising must degrade to the
+    """#253 BLAST RADIUS: candidate selection raising must degrade to the
     permanent whole-pool fallback and still produce a real verdict -- never
     this job's `job_state='error'` outcome, which is reserved for a genuine
     scoring/IO failure."""

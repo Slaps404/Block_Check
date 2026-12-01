@@ -1,10 +1,10 @@
-"""Walking-skeleton contract for the Pi-local kiosk relay.
+"""Walking-skeleton contract for the Pi-local kiosk relay (#121 / 119a).
 
 The relay is a SECOND renderer of the SAME in-process ``SessionWorkflow`` beside
 ``session_console`` (ADR 0004). It owns no phase/recovery logic: it READS via the
 workflow's pure observe API (``snapshot``/``summarize``/``events``) and WRITES only
 through the existing ``session_console.dispatch`` verbs + the ADR-0002 ``request_id``
-ledger. These tests lock its three foundation seams.
+ledger. These tests lock the three foundation seams 119b/119c build on.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from session.workflow import (
     SessionWorkflow,
 )
 
-# Reuse test_session_workflow's real-workflow scoring fixtures/helpers
+# #153: reuse test_session_workflow's real-workflow scoring fixtures/helpers
 # rather than re-deriving a second work-order lifecycle harness. Imported at
 # module level (not locally inside the test) so pytest can see
 # ``lightweight_qc_artifacts`` as a requestable fixture -- autouse fixtures
@@ -156,7 +156,7 @@ def test_state_projects_the_live_observe_api_into_json_safe_values():
 
 class _BounceEvent:
     """A `hybrid_pool_freeze_insufficient_blocks` event, as `ProcessingStore.
-    _bounce_hybrid_pool_to_blocks` emits it."""
+    _bounce_hybrid_pool_to_blocks` emits it (#250 review F1)."""
 
     def __init__(self, message):
         self.kind = "hybrid_pool_freeze_insufficient_blocks"
@@ -176,9 +176,9 @@ class _FakeHandleWithEvents(_FakeHandle):
 
 
 def test_hybrid_pool_bounce_message_surfaces_only_while_it_is_the_latest_event():
-    """The bounce reason must reach the operator through its
+    """#250 review F1: the bounce reason must reach the operator through its
     OWN dedicated field, distinct from `last_event` (which is consumed purely
-    as a duplicate-scan dedupe key, never rendered as text)."""
+    as a duplicate-scan dedupe key, never rendered as text today)."""
     message = (
         "Only 1 usable block(s); Hybrid requires at least 2. Capture more "
         "blocks, then Finish Blocks again."
@@ -272,7 +272,7 @@ class _Ev:
 
 
 class _RuntimeFake:
-    """Duck-types the PiCaptureRuntime surface the relay reads: adds
+    """Duck-types the PiCaptureRuntime surface the 119b relay reads: adds
     capture_status() + skip_unreadable_slide() + a configurable event tail."""
 
     def __init__(self, *, capture_state, capture_mode, phase="slides", events=()):
@@ -281,7 +281,7 @@ class _RuntimeFake:
         self._cm = capture_mode
         self._phase = phase
         self._events = tuple(events)
-        # Pause/resume pure state, mirroring SessionWorkflow's own
+        # #257: pause/resume pure state, mirroring SessionWorkflow's own
         # capture_paused attribute (relay.state() reads this via a plain
         # degrading getattr, never a callable).
         self.capture_paused = False
@@ -354,7 +354,7 @@ def test_state_id_matched_verdict_paints_pass_but_stale_one_does_not_bleed():
         (["next_capture"], [("next_capture",)], False),
         (["pause_capture"], [("pause_capture",)], True),
         (["resume_capture"], [("resume_capture",)], False),
-        # The whole pause/resume cycle records ONLY the two verbs --
+        # #257: the whole pause/resume cycle records ONLY the two verbs --
         # the fake has no job methods, so any cancel/drain/wait would raise.
         (["pause_capture", "resume_capture"],
          [("pause_capture",), ("resume_capture",)], False),
@@ -375,7 +375,7 @@ def test_command_routes_thin_verbs_through_to_the_handle(
 
 
 # --------------------------------------------------------------------------
-# View Results during an open Hybrid slide-capture work order --
+# #257: View Results during an open Hybrid slide-capture work order --
 # entry pauses automatic capture only; Go Back resumes the same bracket.
 # --------------------------------------------------------------------------
 
@@ -384,7 +384,7 @@ def test_command_routes_thin_verbs_through_to_the_handle(
 def test_hybrid_open_slide_capture_work_order_reaches_results_table_and_pause_is_visible(
     hybrid_mode,
 ):
-    """Results is reachable from an OPEN Hybrid
+    """#257 core criterion: Results is reachable from an OPEN Hybrid
     slide-capture work order (not just between orders), and the pause state
     the VIEW RESULTS verb sets is visible in the same state projection."""
     handle = _ResultsFake(
@@ -488,7 +488,7 @@ def test_state_forwards_pending_slide_id():
 
 
 def test_state_projects_open_retrieval_work_order_flags_from_handle_attributes():
-    """When the handle (a real ``PiCaptureRuntime``) exposes these as
+    """#155: when the handle (a real ``PiCaptureRuntime``) exposes these as
     plain attributes, the relay forwards them verbatim -- this is the signal
     the router's between_orders/block_scan_work_order gate reads."""
     handle = _FakeHandle()
@@ -530,7 +530,7 @@ def test_state_degrades_every_optional_projection_on_a_bare_handle():
 
 
 # --------------------------------------------------------------------------
-# The third, non-interrupting attention-banner layer
+# #256: the third, non-interrupting attention-banner layer
 # --------------------------------------------------------------------------
 
 
@@ -580,7 +580,7 @@ def test_attention_banner_surfaces_for_a_hybrid_error_row():
 
 @pytest.mark.parametrize("mode", [SessionMode.NORMAL, SessionMode.OPEN_RETRIEVAL])
 def test_attention_banner_absent_for_normal_and_open_retrieval(mode):
-    """Non-vacuous control: must fail if the explicit mode gate in
+    """Non-vacuous control (#256): must fail if the explicit mode gate in
     `KioskRelay._attention_banner` is dropped -- an ERROR row is supplied
     here precisely so "no banner" is proven by the gate, not merely by the
     absence of ERROR-shaped data."""
@@ -635,7 +635,7 @@ def test_state_mode_degrades_to_normal_not_a_silent_guess_on_a_bogus_attribute()
 
 
 def test_state_open_bracket_surfaces_effective_engaged_and_routes_to_calibrating():
-    # With an open work order but the client latch off, relay.state()
+    # #159: with an open work order but the client latch off, relay.state()
     # must (a) route to Calibrating (05) and (b) surface effective_engaged=True
     # so the client's maybeAutoCalibrate fires confirm_empty. Regression for the
     # open-retrieval "Calibrating… forever" hang.
@@ -669,7 +669,7 @@ def test_state_projects_pending_capture_id_for_review_gate():
 
 
 # --------------------------------------------------------------------------
-# Results table: degrading projection of results-ready work orders
+# results table (#150): degrading projection of results-ready work orders
 # --------------------------------------------------------------------------
 
 
@@ -704,10 +704,10 @@ def test_state_projects_rows_from_every_results_ready_work_order_in_the_session(
     state = KioskRelay(handle).state({"engaged": True})
 
     assert state["results_ready_work_orders"] == (3, 4)
-    # relay.state() hands the screen project_results_table's
+    # #153: relay.state() now hands the screen project_results_table's
     # sorted/colored output (REVIEW-first), not a raw store passthrough.
     assert [row["capture_id"] for row in state["results_rows"]] == ["cap-2", "cap-1"]
-    # The human work-order number is the results screen's grouping key --
+    # #232: the human work-order number is the results screen's grouping key --
     # it must survive end to end from results_status() rows into results_rows.
     assert {row["capture_id"]: row["work_order"] for row in state["results_rows"]} == {
         "cap-1": "12080", "cap-2": "12094",
@@ -783,7 +783,7 @@ def test_relay_state_keeps_scored_work_order_on_hub_until_view_results(tmp_path)
     assert {"color", "expand_target"} <= state["results_rows"][0].keys()
     assert {"block_thumb", "slide_thumb", "block_display", "slide_display",
             "overlay_display"} <= state["results_rows"][0]["evidence"].keys()
-    # The SELECT emits the human work-order number (from the slide's
+    # #232: the SELECT emits the human work-order number (from the slide's
     # "12080_<block>_01_HE" barcode) all the way through to the results screen,
     # where it is the section grouping key. Proven here on a REAL workflow.
     assert {row["work_order"] for row in state["results_rows"]} == {"12080"}

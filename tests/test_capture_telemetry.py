@@ -1,4 +1,4 @@
-"""Status/event and calibration telemetry tests."""
+"""Status/event and calibration telemetry tests (issue #86)."""
 from __future__ import annotations
 
 import csv
@@ -133,9 +133,11 @@ def test_capture_metadata_is_complete_for_both_roles(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Settling observer: re-derives settling wait / reset-count / peak motion
-# from the same (now, state, FrameResult) triple StatusReporter.publish
-# consumes, rather than reading CaptureSession's private _stable_since.
+# Settling observer (#172): re-derives settling wait / reset-count / peak
+# motion from the same (now, state, FrameResult) triple StatusReporter.publish
+# already consumes, mirroring summarize_motion_samples's established pattern
+# of re-deriving threshold crossings outside the state machine rather than
+# reading CaptureSession's private _stable_since.
 # ---------------------------------------------------------------------------
 
 
@@ -211,13 +213,16 @@ def test_settling_observer_discards_an_abandoned_settling_window_that_never_capt
 
 
 # ---------------------------------------------------------------------------
-# Motion curve writer: buffers per-frame rows in memory, flushed on an
+# Motion curve writer (#172): buffers per-frame rows in memory, flushed on an
 # injectable clock's periodic interval plus explicit event-driven flush()
-# calls. It must NOT flush per record, to avoid per-frame I/O.
+# calls -- must NOT reproduce TelemetryWriter's per-record stream.flush(),
+# which is exactly the per-frame-I/O bug this issue avoids repeating.
 # ---------------------------------------------------------------------------
 
 
-def test_motion_curve_writer_buffers_rows_and_flushes_only_on_state_change_capture_or_periodic_interval(tmp_path):
+def test_motion_curve_writer_buffers_rows_and_flushes_only_on_state_change_capture_or_periodic_interval(  # noqa: E501
+    tmp_path,
+):
     # The production interval bounds mid-session data loss to a few seconds.
     assert 0 < MOTION_CURVE_FLUSH_INTERVAL_S <= 5
     path = tmp_path / "motion_curve.csv"

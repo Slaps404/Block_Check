@@ -115,6 +115,9 @@ def test_profiled_default_preparation_reports_segmentation_time(tmp_path, monkey
 
     monkeypatch.setattr(preparation, "perf_counter_ns", lambda: next(ticks))
     monkeypatch.setattr(preparation, "segment_tissue", _single_pixel_mask)
+    monkeypatch.setattr(
+        preparation, "find_cassette_window", lambda *_a, **_k: (0, 0, 8, 8)
+    )
 
     _, metadata = preprocess_block(_capture(tmp_path / "block.png"), profile=True)
 

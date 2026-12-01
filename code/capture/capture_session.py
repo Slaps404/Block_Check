@@ -92,7 +92,8 @@ class MotionSample:
     """Summary of sampled `motion_score` readings over a fixed window.
 
     Built by `summarize_motion_samples`; rendered by
-    `session.console.render_motion_sample` for the `motion` console command.
+    `session.console.render_motion_sample`. See the `motion` console
+    command (#169).
     """
 
     min_score: float

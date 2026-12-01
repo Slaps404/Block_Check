@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 import block.roi_mask as block_roi_mask
+from constants import BLOCK_HOLDER_DILATE_PX
 from block.roi_mask import (
     find_cassette_bbox,
     find_cassette_window,
@@ -27,7 +28,7 @@ def test_window_masked_clips_to_cassette_window(monkeypatch):
     assert out[:, :1].max() == 0
 
 
-# --- keep_components_in_window: connectivity-aware clip --------------------
+# --- clip_components_in_window: connectivity-aware clip --------------------
 # The hard rectangle clip amputates tissue tips that poke past the inset line.
 # A component-aware clip keeps any component that is mostly inside the window
 # (so a straddling tissue piece is kept WHOLE, tail included) while still
@@ -108,3 +109,54 @@ def test_find_cassette_bbox_is_full_blob_window_is_inset():
     assert bx <= wx and by <= wy
     assert bx + bw >= wx + ww and by + bh >= wy + wh
     assert bw > ww and bh > wh
+
+
+# --- black capture holder ---------------------------------------------------
+# The block rig's black L-shaped holder (left fence + bottom ledge) touches the
+# image border. Otsu must split backlight vs cassette, not holder vs the rest,
+# and the holder must not join the cassette blob. Edges that touch the holder
+# lose up to BLOCK_HOLDER_DILATE_PX to its edge dilation.
+
+_TOL = BLOCK_HOLDER_DILATE_PX + 2
+
+
+def _holder_scene(cassette_gray: int) -> np.ndarray:
+    gray = np.full((300, 400), 255, dtype=np.uint8)  # backlight
+    gray[60:240, 100:340] = cassette_gray  # cassette
+    gray[40:300, 60:100] = 0  # left fence, touches the cassette
+    gray[240:300, 0:400] = 0  # bottom ledge, touches every border
+    return gray
+
+
+def test_find_cassette_bbox_excludes_border_touching_black_holder():
+    gray = _holder_scene(cassette_gray=150)
+
+    bbox = find_cassette_bbox(gray, value=gray.copy())
+
+    assert bbox is not None
+    x, y, w, h = bbox
+    assert abs(x - 100) <= _TOL and abs(y - 60) <= _TOL
+    assert abs(w - 240) <= _TOL and abs(h - 180) <= _TOL
+
+
+def test_find_cassette_bbox_finds_pale_cassette_beside_black_holder():
+    """A white cassette is darker than backlight but far brighter than holder."""
+    gray = _holder_scene(cassette_gray=225)
+    rng = np.random.default_rng(0)
+    gray[60:240, 100:340] = rng.integers(215, 236, (180, 240), dtype=np.uint8)
+
+    bbox = find_cassette_bbox(gray, value=gray.copy())
+
+    assert bbox is not None
+    x, y, w, h = bbox
+    assert abs(x - 100) <= _TOL and abs(y - 60) <= _TOL
+    assert abs(w - 240) <= _TOL and abs(h - 180) <= _TOL
+
+
+def test_dark_tissue_inside_cassette_is_not_treated_as_holder():
+    """Near-black tissue does not touch the border, so it stays in the blob."""
+    gray = np.full((300, 400), 255, dtype=np.uint8)
+    gray[60:240, 100:340] = 150
+    gray[120:180, 180:260] = 0  # dense tissue
+
+    assert find_cassette_bbox(gray, value=gray.copy()) == find_cassette_bbox(gray)

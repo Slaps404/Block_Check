@@ -1,4 +1,4 @@
-"""ADR identifiers must be unique so numeric citations are unambiguous."""
+"""ADR identifiers must be unique so numeric citations are unambiguous (#198)."""
 from __future__ import annotations
 
 import re

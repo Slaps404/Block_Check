@@ -178,4 +178,3 @@ def test_runtime_focus_ctrl_c_still_turns_led_off(tmp_path):
     assert camera.calls == 3
     assert led_after is False
     assert message.startswith("Focus done: best sharpness ")
-

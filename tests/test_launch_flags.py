@@ -63,7 +63,7 @@ CONFLICTING_MODE_ARGS = [
     ["--open-retrieval", "--hybrid-shadow"],
     ["--hybrid", "--hybrid-shadow"],
 ]
-# (id, -ResumeSession, extra params, expected run_receiver.py args). A
+# (id, -ResumeSession, extra params, expected run_receiver.py args). #269: a
 # mode flag reaches the receiver on --start-session only; --resume N attaches
 # to a session whose mode is already durable, so the flag must be dropped.
 RECEIVER_ARG_CASES = [
@@ -222,7 +222,9 @@ def test_build_remote_pi_command_recovers_kiosk_chromium_from_handoff_exit(ps):
 
 @requires_powershell
 @pytest.mark.parametrize(
-    "key, expected", [(c[0], c[3]) for c in RECEIVER_ARG_CASES], ids=[c[0] for c in RECEIVER_ARG_CASES]
+    "key, expected",
+    [(c[0], c[3]) for c in RECEIVER_ARG_CASES],
+    ids=[c[0] for c in RECEIVER_ARG_CASES],
 )
 def test_get_receiver_session_args(ps, key, expected):
     assert ps[f"receiver:{key}"] == expected

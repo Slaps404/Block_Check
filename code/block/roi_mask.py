@@ -1,6 +1,7 @@
 """Block ROI mask: crop to inset cassette window before brown/yellow gating.
 
-Pipeline: Otsu dark blob → largest component → inset bbox. Fail-safe if no blob.
+Pipeline: drop black capture holder → Otsu dark blob → largest component →
+inset bbox. Fail-safe if no blob.
 """
 from __future__ import annotations
 
@@ -12,22 +13,68 @@ import numpy as np
 from constants import (
     BLOCK_CLIP_MIN_INSIDE_FRAC,
     BLOCK_CLOSE_KERNEL,
+    BLOCK_HOLDER_DILATE_PX,
+    BLOCK_HOLDER_MIN_AREA_FRAC,
+    BLOCK_HOLDER_VALUE_MAX,
     BLOCK_INSET_FRAC,
     BLOCK_SEG_BUFFER_FRAC,
 )
-from verify.scale import scale_odd_length
+from verify.scale import scale_odd_length, scale_reach
+
+
+def find_capture_holder(
+    value: np.ndarray, *, pixel_scale: float = 1.0
+) -> np.ndarray:
+    """Boolean mask of the black capture holder, or all False.
+
+    The holder is near-black (HSV value <= BLOCK_HOLDER_VALUE_MAX) and touches
+    the image border. Dense tissue can be as dark, but it sits inside the
+    cassette and never touches the border. The mask is dilated by
+    BLOCK_HOLDER_DILATE_PX to cover the holder's anti-aliased edge.
+    """
+    dark = (value <= BLOCK_HOLDER_VALUE_MAX).astype(np.uint8)
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(dark, connectivity=8)
+    h_img, w_img = dark.shape
+    min_area = BLOCK_HOLDER_MIN_AREA_FRAC * dark.size
+    holder = np.zeros(dark.shape, dtype=bool)
+    for i in range(1, n):
+        x, y, w, h, area = (int(v) for v in stats[i, :5])
+        touches = x == 0 or y == 0 or x + w == w_img or y + h == h_img
+        if touches and area >= min_area:
+            holder |= labels == i
+    reach = scale_reach(BLOCK_HOLDER_DILATE_PX, pixel_scale)
+    if holder.any() and reach > 0:
+        kernel = np.ones((3, 3), np.uint8)
+        holder = cv2.dilate(holder.astype(np.uint8), kernel, iterations=reach) > 0
+    return holder
 
 
 def find_cassette_bbox(
-    gray: np.ndarray, *, pixel_scale: float = 1.0
+    gray: np.ndarray,
+    *,
+    pixel_scale: float = 1.0,
+    value: np.ndarray | None = None,
 ) -> Optional[tuple[int, int, int, int]]:
     """Return full cassette dark-blob bbox (x, y, w, h), or None.
 
     Unlike ``find_cassette_window``, this does **not** inset to the paraffin
     window — it keeps the whole cassette silhouette from Otsu + close.
+
+    value: HSV value (max BGR channel) used to find the black capture holder.
+        When a holder is found, it is left out of both the Otsu histogram and
+        the dark blob, so Otsu splits backlight from cassette instead of holder
+        from everything else. None skips holder removal.
     """
-    _, dark = cv2.threshold(gray, 0, 255,
-                            cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+    holder = None
+    if value is not None:
+        holder = find_capture_holder(value, pixel_scale=pixel_scale)
+    if holder is not None and holder.any():
+        t, _ = cv2.threshold(gray[~holder].reshape(-1, 1), 0, 255,
+                             cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        dark = ((gray <= t) & ~holder).astype(np.uint8) * 255
+    else:
+        _, dark = cv2.threshold(gray, 0, 255,
+                                cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
     close_length = scale_odd_length(BLOCK_CLOSE_KERNEL, pixel_scale)
     k = cv2.getStructuringElement(cv2.MORPH_RECT, (close_length, close_length))
     dark = cv2.morphologyEx(dark, cv2.MORPH_CLOSE, k)
@@ -45,10 +92,13 @@ def find_cassette_bbox(
 
 
 def find_cassette_window(
-    gray: np.ndarray, *, pixel_scale: float = 1.0
+    gray: np.ndarray,
+    *,
+    pixel_scale: float = 1.0,
+    value: np.ndarray | None = None,
 ) -> Optional[tuple[int, int, int, int]]:
     """Return inset paraffin-window bbox (x, y, w, h), or None."""
-    bbox = find_cassette_bbox(gray, pixel_scale=pixel_scale)
+    bbox = find_cassette_bbox(gray, pixel_scale=pixel_scale, value=value)
     if bbox is None:
         return None
     x, y, bw, bh = bbox

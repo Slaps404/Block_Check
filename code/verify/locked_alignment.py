@@ -64,15 +64,24 @@ def radial_normalize_mask(mask: np.ndarray, mode: str = "rms") -> np.ndarray:
 
     Production uses RMS radius, so every foreground pixel contributes and a
     remote residual component pulls in proportion to its area and squared
-    distance. ``mode="max"`` uses the farthest-pixel estimator, kept for
-    reproducible diagnostics.
+    distance. ``mode="max"`` preserves the previous farthest-pixel estimator
+    for reproducible diagnostics.
     """
+    matrix = normalization_matrix(mask, mode)
+    if matrix is None:
+        return np.zeros((ALIGN_SIZE, ALIGN_SIZE), dtype=np.uint8)
+    return (cv2.warpAffine(
+        _binary(mask), matrix, (ALIGN_SIZE, ALIGN_SIZE), flags=cv2.INTER_NEAREST
+    ) > 0).astype(np.uint8)
+
+
+def normalization_matrix(mask: np.ndarray, mode: str = "rms") -> np.ndarray | None:
+    """Return the 2x3 map from mask pixels into the normalized align frame."""
     if mode not in {"rms", "max"}:
         raise ValueError("normalization mode must be 'rms' or 'max'")
-    mask = _binary(mask)
-    ys, xs = np.nonzero(mask)
+    ys, xs = np.nonzero(_binary(mask))
     if xs.size == 0:
-        return np.zeros((ALIGN_SIZE, ALIGN_SIZE), dtype=np.uint8)
+        return None
     cx, cy = float(xs.mean()), float(ys.mean())
     distances = np.hypot(xs - cx, ys - cy)
     outer_radius = float(distances.max())
@@ -85,13 +94,10 @@ def radial_normalize_mask(mask: np.ndarray, mode: str = "rms") -> np.ndarray:
             (ALIGN_SIZE * RMS_OUTER_RADIUS_CAP_FRAC) / max(outer_radius, 1.0),
         )
     center = (ALIGN_SIZE - 1) / 2.0
-    matrix = np.array([
+    return np.array([
         [scale, 0.0, center - cx * scale],
         [0.0, scale, center - cy * scale],
     ])
-    return (cv2.warpAffine(
-        mask, matrix, (ALIGN_SIZE, ALIGN_SIZE), flags=cv2.INTER_NEAREST
-    ) > 0).astype(np.uint8)
 
 
 def transform_mask(mask: np.ndarray, angle: float, flip: bool) -> np.ndarray:
@@ -104,6 +110,42 @@ def transform_mask(mask: np.ndarray, angle: float, flip: bool) -> np.ndarray:
     return (cv2.warpAffine(
         source, matrix, (width, height), flags=cv2.INTER_NEAREST
     ) > 0).astype(np.uint8)
+
+
+def pose_matrix(angle: float, flip: bool, width: int, height: int) -> np.ndarray:
+    """Return :func:`transform_mask`'s flip-then-rotate pose as a 2x3 map."""
+    rotation = cv2.getRotationMatrix2D(
+        ((width - 1) / 2.0, (height - 1) / 2.0), angle, 1.0
+    )
+    if not flip:
+        return rotation
+    mirror = np.array([[-1.0, 0.0, width - 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    return rotation @ mirror
+
+
+def slide_to_block_matrix(
+    block_mask: np.ndarray, slide_mask: np.ndarray, alignment: LockedAlignment
+) -> np.ndarray:
+    """Return the 2x3 map from slide pixels to block pixels at the locked pose.
+
+    Composes slide normalization, the locked flip/rotation, and the inverse of
+    block normalization, so full-resolution geometry follows the scored pose.
+    """
+    block_norm = normalization_matrix(block_mask)
+    slide_norm = normalization_matrix(slide_mask)
+    if block_norm is None or slide_norm is None:
+        raise ValueError("both masks need foreground to map between frames")
+    pose = pose_matrix(alignment.best_angle, alignment.best_flip, ALIGN_SIZE, ALIGN_SIZE)
+    combined = (
+        np.linalg.inv(_homogeneous(block_norm))
+        @ _homogeneous(pose)
+        @ _homogeneous(slide_norm)
+    )
+    return combined[:2]
+
+
+def _homogeneous(matrix: np.ndarray) -> np.ndarray:
+    return np.vstack((matrix, (0.0, 0.0, 1.0)))
 
 
 def _iou(left: np.ndarray, right: np.ndarray) -> float:

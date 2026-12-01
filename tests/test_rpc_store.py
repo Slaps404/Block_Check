@@ -1,8 +1,9 @@
-"""TDD coverage for the `POST /sessions/{n}/rpc` surface.
+"""TDD coverage for the `POST /sessions/{n}/rpc` surface (issue #114 slice).
 
-Exercises public `record_finalization_error`, the getattr-free `_RPC_METHODS`
-whitelist inside `session_workflow._dispatch_rpc`, and the 400-vs-500 error
-mapping. Does NOT cover request_id/idempotency/ledger behavior.
+Exercises `record_finalization_error` now being public, the getattr-free
+`_RPC_METHODS` whitelist inside `session_workflow._dispatch_rpc`, and the
+400-vs-500 error mapping. Does NOT cover request_id/idempotency/ledger
+behavior -- that is a later slice.
 """
 from __future__ import annotations
 
@@ -88,7 +89,7 @@ def test_evidence_endpoint_serves_only_its_session_claim_artifact_jpegs(tmp_path
 @pytest.mark.parametrize(
     "error",
     [
-        # sqlite3.Error must not escape the handler and drop the connection.
+        # #269: sqlite3.Error used to escape the handler and drop the connection.
         sqlite3.OperationalError("no such column: work_order_id"),
         RuntimeError("unexpected invariant failure"),
     ],
@@ -199,7 +200,7 @@ def test_missing_rpc_argument_returns_json_400_and_server_stays_alive(tmp_path):
 
 
 def test_omitted_optional_rpc_args_take_the_store_defaults(tmp_path):
-    """Older-shaped calls keep working: start_session's session_mode
+    """Older-shaped calls keep working: start_session's session_mode (#269)
     and finish_work_order's start_job are additive optional args."""
     store = ProcessingStore(tmp_path / "processing")
 

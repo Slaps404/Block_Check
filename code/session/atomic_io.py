@@ -1,4 +1,4 @@
-"""Atomic filesystem writes shared by session workflow adapters."""
+"""Atomic filesystem writes shared by session workflow adapters (#201 slice 2)."""
 from __future__ import annotations
 
 import hashlib
@@ -18,7 +18,7 @@ def sha256(path: Path) -> str:
 
 
 def _temporary_name(path: Path) -> Path:
-    """A per-call-unique staging path beside ``path``.
+    """A per-call-unique staging path beside ``path`` (#250 review F4).
 
     A FIXED temp name (e.g. ``.name.tmp``) is safe only when at most one
     writer ever targets ``path`` at a time. `ProcessingStore.freeze_hybrid_
@@ -27,9 +27,8 @@ def _temporary_name(path: Path) -> Path:
     past the client's 10s timeout), and two writers sharing one temp name can
     interleave -- writer B still writing into the inode writer A already
     ``os.replace``'d into place, corrupting the published file. Every caller
-    of `atomic_bytes`/`atomic_json` gets this for free; none of them assume
-    or rely on the exact temp filename (grepped `tests/` and `code/` before
-    making this change).
+    of `atomic_bytes`/`atomic_json` gets this for free; none of them rely
+    on the exact temp filename.
     """
     return path.with_name(f".{path.name}.{uuid4().hex}.tmp")
 

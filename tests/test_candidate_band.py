@@ -1,4 +1,4 @@
-"""Pure, fast tests for the Heuristic Candidate Band (code/retrieval/candidate_band.py).
+"""Pure, fast tests for the #253 Heuristic Candidate Band (code/retrieval/candidate_band.py).
 
 No cv2, no ProcessingStore, no threads, no temp databases, no real images:
 every fingerprint below is hand-built so a descriptor's comparator output is a
@@ -131,7 +131,7 @@ def test_ported_band_matches_original_including_claim_excluded_from_count():
 
 
 def test_handoff_threshold_changes_individual_candidate_selection():
-    """Calibrated handoff gaps, not uncalibrated runtime defaults, drive pruning."""
+    """#253: calibrated handoff gaps, not uncalibrated runtime defaults, drive pruning."""
     method = _DENSE_REQUIRED[0]
     slide = _slide_fingerprint(_DENSE_SLIDE_FRACTION, (method,))
     pool = {
@@ -199,11 +199,12 @@ def test_claim_never_in_candidate_ids_but_always_in_accurate_scoring_ids_at_dead
 
 
 def test_strongest_competitor_survives_band_beyond_the_floor_on_near_tie_scores():
-    """Sparse margins in the real corpus are razor thin, much thinner than
-    Borda rank fusion's discretized spacing can reproduce. This test proves
-    the mechanism instead: a competitor several ranks below the floor still
-    survives because the wide sparse gap (0.65x range), not the floor,
-    protects it.
+    """Sparse margins in the real corpus are razor thin (lab mechanism labels:
+    set 018 -0.0048, 014 +0.0022, 019 +0.09) -- much thinner than Borda rank
+    fusion's discretized spacing can literally reproduce. This test proves the
+    *mechanism* those numbers motivate: a competitor several ranks below the
+    floor still survives because the wide sparse gap (0.65x range), not the
+    floor, protects it.
     """
     slide = _slide_fingerprint(_SPARSE_SLIDE_FRACTION)
     claim = _quality_fingerprint("claim", _SPARSE_SLIDE_FRACTION, 0.5, _SPARSE_REQUIRED)

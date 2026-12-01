@@ -1,8 +1,8 @@
-"""Explicit mutually-exclusive session scoring mode.
+"""Explicit mutually-exclusive session scoring mode (#247 prefactor).
 
-Pure mode type + resolver used instead of separate
-``open_retrieval``/``hybrid``/``hybrid_shadow`` booleans in the Pi capture
-runtime. See docs/adr/0009 + docs/adr/0016 for the Open Retrieval
+TDD for the pure mode type + resolver that replaces the ad hoc
+``open_retrieval``/``hybrid``/``hybrid_shadow`` booleans threaded around the
+Pi capture runtime. See docs/adr/0009 + docs/adr/0016 for the Open Retrieval
 pattern this generalizes, and CONTEXT.md for the Hybrid/Hybrid Shadow
 glossary entries.
 """

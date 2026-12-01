@@ -117,7 +117,7 @@ def render_results(status: dict) -> str:
 
 def render_motion_sample(sample: MotionSample, *, state: str, threshold: float) -> str:
     """Pure min/mean/max/crossings/state block plus a one-line diagnosis hint
-    for the `motion` console command. No I/O -- caller prints the
+    for the `motion` console command (#169). No I/O -- caller prints the
     result."""
     if sample.threshold_crossings <= 0:
         hint = "No motion above threshold during the sample window"
@@ -152,7 +152,35 @@ def render_settings(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def _snap_meta(args: tuple[str, ...]) -> dict[str, str]:
+    """First three args of a *_meta verb; missing ones are blank."""
+    block_id, tissue, light_angle = (tuple(args[:3]) + ("", "", ""))[:3]
+    return {"block_id": block_id, "tissue": tissue, "light_angle": light_angle}
+
+
+def _snap_angles_meta(args: tuple[str, ...]) -> dict[str, str]:
+    meta = _snap_meta(args)
+    meta["camera_angle"] = args[3] if len(args) > 3 else ""
+    return meta
+
+
+def _snap_lit(workflow, args):
+    if len(args) < 3:
+        raise ValueError("snap_lit requires a light, capture command, and fields")
+    light, action, *fields = args
+    if action == "checkerboard" and len(fields) == 1:
+        return workflow.checkerboard(fields[0], light=light)
+    if action not in {"snap_angles", "deskew_angles"} or len(fields) < 4:
+        raise ValueError("Use snap_angles, deskew_angles, or checkerboard fields")
+    capture = workflow.deskew if action == "deskew_angles" else workflow.snap
+    return capture(
+        " ".join(fields[4:]) or None, open_image=False,
+        meta=_snap_angles_meta(tuple(fields)), light=light,
+    )
+
+
 _COMMANDS: dict[str, Callable[[SessionWorkflow, tuple[str, ...]], object]] = {
+    "snap_lit": _snap_lit,
     "scan_block": lambda workflow, args: workflow.scan_block(args[0]),
     # Handheld-scanner front door via PiCaptureRuntime.scan_qr (not
     # SessionWorkflow); the console dispatches against the runtime handle in
@@ -175,6 +203,7 @@ _COMMANDS: dict[str, Callable[[SessionWorkflow, tuple[str, ...]], object]] = {
     "poll_drain": lambda workflow, args: workflow.poll_drain(),
     "summary": lambda workflow, args: workflow.summarize(),
     "events": lambda workflow, args: workflow.events(),
+    "start_session": lambda workflow, args: workflow.start_session(),
     "end_session": lambda workflow, args: workflow.end_session(confirm=True),
     "poll_finalization": lambda workflow, args: workflow.poll_finalization(),
     # Debug still via PiCaptureRuntime.snap (not SessionWorkflow); console
@@ -186,8 +215,22 @@ _COMMANDS: dict[str, Callable[[SessionWorkflow, tuple[str, ...]], object]] = {
         " ".join(args) or None, open_image=False
     ),
     "deskew": lambda workflow, args: workflow.deskew(),
+    "checkerboard": lambda workflow, args: workflow.checkerboard(args[0]),
     "deskew_quiet": lambda workflow, args: workflow.deskew(
         " ".join(args) or None, open_image=False
+    ),
+    # Kiosk snap page with manifest fields: block_id tissue light_angle [note...]
+    "snap_meta": lambda workflow, args: workflow.snap(
+        " ".join(args[3:]) or None, open_image=False, meta=_snap_meta(args)
+    ),
+    "deskew_meta": lambda workflow, args: workflow.deskew(
+        " ".join(args[3:]) or None, open_image=False, meta=_snap_meta(args)
+    ),
+    "snap_angles": lambda workflow, args: workflow.snap(
+        " ".join(args[4:]) or None, open_image=False, meta=_snap_angles_meta(args)
+    ),
+    "deskew_angles": lambda workflow, args: workflow.deskew(
+        " ".join(args[4:]) or None, open_image=False, meta=_snap_angles_meta(args)
     ),
     "led_auto_on": lambda workflow, args: workflow.led_auto_on(),
     "led_auto_off": lambda workflow, args: workflow.led_auto_off(),
@@ -208,19 +251,21 @@ _COMMANDS: dict[str, Callable[[SessionWorkflow, tuple[str, ...]], object]] = {
     "motion": lambda workflow, args: workflow.sample_motion(),
     # Manual lens-focus aid via PiCaptureRuntime.focus (not SessionWorkflow).
     "focus": lambda workflow, args: workflow.focus(*args),
+    # White-balance calibration via PiCaptureRuntime.white_balance.
+    "white_balance": lambda workflow, args: workflow.white_balance(*args),
     "start_work_order": lambda workflow, args: workflow.start_work_order(),
     "finish_work_order": lambda workflow, args: workflow.finish_work_order(),
     "results": lambda workflow, args: workflow.results_status(),
-    # View Results while a slide-capture work order is open pauses
+    # #257: View Results while a slide-capture work order is open pauses
     # automatic capture only (no store/job side effects).
     "pause_capture": lambda workflow, args: workflow.pause_capture(),
     "resume_capture": lambda workflow, args: workflow.resume_capture(),
-    # Operator-triggered retry of a Hybrid Processing Error, dispatched
+    # #256: operator-triggered retry of a Hybrid Processing Error, dispatched
     # from the attention banner's correction-flow screen with the errored
     # capture's id (client-supplied, mirrors scan_block/scan_qr's own single
     # client-supplied arg).
     "retry_hybrid_slide": lambda workflow, args: workflow.retry_hybrid_slide(args[0]),
-    # Arm the runtime so the NEXT captured slide supersedes
+    # #256 follow-up: arm the runtime so the NEXT captured slide supersedes
     # a Hybrid attention item, dispatched from the same correction-flow
     # screen's own new button, with the errored capture's id (client-
     # supplied, mirrors retry_hybrid_slide's own single client-supplied arg).
@@ -240,6 +285,7 @@ _COMMANDS: dict[str, Callable[[SessionWorkflow, tuple[str, ...]], object]] = {
 # source of truth for which commands exist. `command_cheat_sheet()` renders
 # these; a test asserts the key sets stay identical so this cannot drift.
 COMMAND_HELP: dict[str, str] = {
+    "snap_lit": "Capture with a selected light, then restore preview lighting",
     "scan_block": "Scan a block by its 8-digit id",
     "scan_qr": "Scanner input: block id in block mode, slide payload in slide mode",
     "confirm_empty": "Confirm the backlight is empty and build a baseline",
@@ -256,13 +302,19 @@ COMMAND_HELP: dict[str, str] = {
     "poll_drain": "Poll block-drain progress toward slide mode",
     "summary": "Show the session summary (processed/PASS/REVIEW)",
     "events": "Show the session event log",
+    "start_session": "Start a fresh run after the current session completes",
     "end_session": "Confirm and begin finalization",
     "poll_finalization": "Poll finalization progress to completion",
     "snap": "One debug still with current lights (LED on if none are lit)",
     "snap_3": "Multi-light debug stills (backlight + LED, + neutral if triple)",
     "snap_quiet": "Like snap, but the laptop does not open the image",
     "deskew": "Debug still + deskewed copy from saved grid calibration",
+    "checkerboard": "Capture a 4 mm checkerboard and save its camera-angle calibration",
     "deskew_quiet": "Like deskew, with a note; the laptop does not open the images",
+    "snap_meta": "Quiet snap that also logs a row to pi_captures/manifest.csv",
+    "deskew_meta": "Quiet deskew that also logs rows to pi_captures/manifest.csv",
+    "snap_angles": "Quiet snap with light and camera angle labels",
+    "deskew_angles": "Quiet deskew with light and camera angle labels",
     "led_auto_on": "Enable automatic LED bracketing for block captures",
     "led_auto_off": "Disable automatic LED bracketing and force LED off",
     "led_on": "Manual LED on for N seconds (default: safety timeout)",
@@ -276,6 +328,9 @@ COMMAND_HELP: dict[str, str] = {
     "neutral_level": "Set and remember the neutral/oblique light level, 0-100 percent",
     "motion": "Sample motion for a few seconds and report min/mean/max",
     "focus": "Live center sharpness under the LED for N seconds (default 30)",
+    "white_balance": (
+        "Find ColourGains that make a white cassette at x y (0-1, default centre) neutral"
+    ),
     "start_work_order": "Open a work order: everything captured next belongs to it",
     "finish_work_order": "Close the open work order and score it in the background",
     "results": "Show scored work-order verdicts (PASS/REVIEW rows) for this session",
@@ -294,12 +349,14 @@ COMMAND_HELP: dict[str, str] = {
 # Argument hints shown next to the command name for commands that take args.
 # Bracketed hints are optional (arity 0..1); bare hints are required (arity 1).
 _COMMAND_ARGS: dict[str, str] = {
+    "snap_lit": "<light> <capture_command> [fields...]",
     "scan_block": "<id>",
     "scan_qr": "<payload>",
     "retry_hybrid_slide": "<capture_id>",
     "arm_hybrid_recapture": "<capture_id>",
     "led_on": "[seconds]",
     "focus": "[seconds]",
+    "white_balance": "[x y [roi_fraction]]",
     "backlight_level": "<percent>",
     "neutral_level": "<percent>",
     "snap": "[note...]",
@@ -307,6 +364,11 @@ _COMMAND_ARGS: dict[str, str] = {
     "snap_3": "[note...]",
     "snap_quiet": "[note...]",
     "deskew_quiet": "[note...]",
+    "checkerboard": "<camera_angle>",
+    "snap_meta": "<block_id> <tissue> <light_angle> [note...]",
+    "deskew_meta": "<block_id> <tissue> <light_angle> [note...]",
+    "snap_angles": "<block_id> <tissue> <light_angle> <camera_angle> [note...]",
+    "deskew_angles": "<block_id> <tissue> <light_angle> <camera_angle> [note...]",
     "set": "<name> <value>",
 }
 
@@ -322,6 +384,7 @@ COMMAND_ARITY: dict[str, int | tuple[int, int]] = {
     )
     for name in _COMMANDS
 }
+COMMAND_ARITY["white_balance"] = (0, 3)
 
 
 def command_cheat_sheet() -> str:
@@ -336,12 +399,16 @@ def command_cheat_sheet() -> str:
     )
 
 
+class UsageError(ValueError):
+    """Unknown command or wrong argument count; the console shows the help sheet."""
+
+
 def dispatch(workflow: SessionWorkflow, command: str, *args: str) -> object:
     """Invoke one named workflow action; the adapter decides nothing itself."""
     try:
         handler = _COMMANDS[command]
     except KeyError:
-        raise ValueError(f"unknown command: {command}") from None
+        raise UsageError(f"unknown command: {command}") from None
     expected = COMMAND_ARITY[command]
     received = len(args)
     if isinstance(expected, tuple):
@@ -352,7 +419,7 @@ def dispatch(workflow: SessionWorkflow, command: str, *args: str) -> object:
         ok = received == expected
         expected_text = str(expected)
     if not ok:
-        raise ValueError(
+        raise UsageError(
             f"{command} expects {expected_text} argument(s); received {received}"
         )
     return handler(workflow, args)

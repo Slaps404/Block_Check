@@ -1,4 +1,4 @@
-"""Score-time claim evidence for work orders.
+"""Score-time claim evidence for work orders (issue #236 seam 1).
 
 Covers the claim artifact JPEGs plus the slide-image overlay PNG (written on
 PASS and REVIEW for QA), and that the overlay is built from the scored pose.
@@ -173,7 +173,7 @@ def test_pass_work_order_writes_claim_evidence(tmp_path):
 
 
 def test_missing_pose_still_writes_block_slide_evidence_without_overlay(tmp_path):
-    """Block/slide JPEGs must not depend on pose or PreparedSpecimen."""
+    """#236: block/slide JPEGs must not depend on pose or PreparedSpecimen."""
     root = tmp_path / "processing"
     store = ProcessingStore(root)
     session = store.start_session(started_at=STARTED_AT)

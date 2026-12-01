@@ -1,1 +1,1 @@
-"""Slide image helpers."""
+"""Package cluster — deepen public seams later."""

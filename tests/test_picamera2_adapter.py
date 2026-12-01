@@ -58,7 +58,7 @@ class _FakeCamera:
         self.calls.append(("still_configuration", kwargs))
         return kwargs
 
-    def switch_mode_and_capture_file(self, config, path, *, format):
+    def switch_mode_and_capture_file(self, config, path, *, format, wait=None):
         self.calls.append(("capture_file", config, path, format))
 
     def configure(self, _config):
@@ -87,7 +87,7 @@ class _FakeCamera:
             self.applied_gain = controls["AnalogueGain"]
             self.applied_colour_gains = controls["ColourGains"]
 
-    def capture_metadata(self):
+    def capture_metadata(self, *, wait=None):
         self.calls.append("metadata")
         exposure = (
             self.verification_exposure
@@ -101,7 +101,7 @@ class _FakeCamera:
             "FrameDuration": 33333,
         }
 
-    def capture_request(self):
+    def capture_request(self, *, wait=None):
         return _Request(self)
 
     def capture_array(self, _stream):
@@ -149,6 +149,56 @@ def test_importing_pi_adapter_on_windows_does_not_import_picamera2():
     importlib.import_module("picamera2_adapter")
 
     assert "picamera2" not in sys.modules
+
+
+def test_restart_preview_reopens_camera_even_when_old_stop_fails(monkeypatch):
+    from types import SimpleNamespace
+
+    old = _FakeCamera()
+    adapter = _adapter(old)
+    adapter.start_preview(settings=camera_settings_for("block"), size=(640, 480), fps=10)
+    adapter.set_preview_exposure(150000)
+    closed = []
+
+    def broken_stop():
+        raise OSError("camera disconnected")
+
+    old.stop = broken_stop
+    old.close = lambda: closed.append(True)
+    replacement = _FakeCamera()
+    configured = []
+    replacement.configure = lambda config: configured.append(config)
+    monkeypatch.setitem(sys.modules, "picamera2", SimpleNamespace(Picamera2=lambda: replacement))
+
+    adapter.restart_preview()
+
+    assert closed == [True]
+    assert adapter._camera is replacement
+    assert replacement.started
+    assert configured[0]["controls"]["ExposureTime"] == 150000
+    assert configured[0]["controls"]["AeEnable"] is False
+
+
+def test_restart_preview_can_retry_after_camera_open_fails(monkeypatch):
+    from types import SimpleNamespace
+
+    adapter = _adapter(_FakeCamera())
+    adapter.start_preview(settings=camera_settings_for("slide"), size=(640, 480), fps=10)
+    adapter._camera.close = lambda: None
+    replacement = _FakeCamera()
+    opens = []
+
+    def open_camera():
+        opens.append(1)
+        if len(opens) == 1:
+            raise OSError("camera unavailable")
+        return replacement
+
+    monkeypatch.setitem(sys.modules, "picamera2", SimpleNamespace(Picamera2=open_camera))
+    with pytest.raises(OSError, match="unavailable"):
+        adapter.restart_preview()
+    adapter.restart_preview()
+    assert replacement.started
 
 
 def test_led_only_accepts_dark_block_background_but_not_dark_slide():

@@ -1,4 +1,4 @@
-"""Unit tests for the Pi workflow action logger."""
+"""Unit tests for the Pi workflow action logger (Track B)."""
 from __future__ import annotations
 
 import re

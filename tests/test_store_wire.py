@@ -1,4 +1,4 @@
-"""Round-trip fixtures pinning the store_wire contract.
+"""Round-trip fixtures pinning the store_wire contract (issue #114 slice 1).
 
 store_wire.py is a pure-stdlib leaf and must never import session_workflow,
 slide_qr, or pipeline itself. This test file is the one place allowed to pull

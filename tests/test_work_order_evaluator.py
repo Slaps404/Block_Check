@@ -80,7 +80,7 @@ def test_exact_tie_margin_is_near_miss():
 
 
 def test_flagged_pairs_includes_top_match_and_appends_differing_claim():
-    """On claim disagreement, the operator's contact sheet must show
+    """#151: on claim disagreement, the operator's contact sheet must show
     BOTH the top match and the block that was actually claimed."""
     scores = {"B1": 0.90, "B2": 0.40, "B3": 0.30}
     verdict = evaluate_work_order(scores, claimed_block="B2")

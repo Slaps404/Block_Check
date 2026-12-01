@@ -1,7 +1,7 @@
-"""Pi-local HTTP shell that serves the kiosk to Chromium ``--kiosk``.
+"""Pi-local HTTP shell that serves the kiosk to Chromium ``--kiosk`` (#121).
 
 Stdlib only -- a ``ThreadingHTTPServer`` bound to ``localhost`` so a browser on
-the same Pi can render the UI; no framework, no new dependency to deploy. The
+the same Pi can render the UI; no framework, no new dependency to deploy. Four
 routes map onto the two relay seams plus the static screen catalog:
 
 * ``GET  /``        -> the one extracted screen (static HTML, deck runtime stripped)
@@ -9,7 +9,7 @@ routes map onto the two relay seams plus the static screen catalog:
 * ``GET  /catalog`` -> the static :data:`kiosk.screens.CATALOG` (state-free; cache at boot)
 * ``POST /command`` -> ``relay.command(name, *args)`` (write path; one tap)
 * ``GET  /inspection`` -> ``relay.inspection_descriptors(capture_id)`` as JSON
-  (ordered contact-sheet descriptors for one results-ready slide)
+  (#153: ordered contact-sheet descriptors for one results-ready slide)
 * ``GET  /settings`` -> capture settings + per-row editability (gear panel);
   ``POST /settings {name, value}`` sets one, ``POST /settings/reset`` resets all
 
@@ -202,7 +202,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_bytes(200, "image/jpeg", jpeg)
 
     def _send_inspection_descriptors(self, params: dict[str, list[str]]) -> None:
-        """``GET /inspection?capture_id=<id>`` -- the ordered contact-
+        """#153: ``GET /inspection?capture_id=<id>`` -- the ordered contact-
         sheet descriptors (``kiosk.inspection.project_inspection``) for one
         results-ready slide, so the client drives ``/inspection-sheet?path=``
         fetches off returned paths rather than reconstructing them itself."""

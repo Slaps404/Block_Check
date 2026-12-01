@@ -34,7 +34,7 @@ PREVIEW_SIZE = (640, 480)
 PREVIEW_FPS = 10.0
 
 # Keys written into SuccessfulCapture.metadata by CaptureController._capture and
-# forwarded onto ActionLogger capture_saved lines.
+# forwarded onto ActionLogger capture_saved lines (Decision #4).
 CAPTURE_STAGE_TIMING_KEYS = (
     "camera_capture_ms",
     "publish_ms",
@@ -54,19 +54,21 @@ CAPTURE_STAGE_TIMING_KEYS = (
     *ILLUMINATION_METADATA_KEYS,
 )
 
-# Slide consumer sub-durations (decode / outbox-write / send-to-main-computer),
-# duck-typed off the consumer result. Absent when the consumer result carries
-# no decode stage (e.g. block-mode's `UploadReceipt`).
+# Slide consumer sub-durations (#171: decode / outbox-write /
+# send-to-main-computer), duck-typed off the consumer result exactly like the
+# existing `getattr(consumer_result, "success", True)` read. Absent when the
+# consumer result carries no decode stage (e.g. block-mode's `UploadReceipt`).
 _CONSUMER_SPLIT_ATTRS: tuple[tuple[str, str], ...] = (
     ("consumer_decode_ms", "decode_ms"),
     ("consumer_outbox_ms", "outbox_ms"),
     ("consumer_send_ms", "send_ms"),
 )
 
-# Settling roll-up columns, merged into the same stage_fields as
-# CAPTURE_STAGE_TIMING_KEYS from a SettlingObserver summary. Absent for
-# block-mode captures and any capture that never passed through SETTLING
-# (e.g. a recapture-after-error path).
+# Settling roll-up columns (#172), a sibling of CAPTURE_STAGE_TIMING_KEYS.
+# Populated by run_pi_session.PiCaptureRuntime from a SettlingObserver
+# summary and merged into the same stage_fields dict the timing keys ride
+# in on; absent for block-mode captures and any capture that never passed
+# through SETTLING (e.g. a recapture-after-error path).
 SETTLING_STAGE_KEYS = (
     "settling_duration_ms",
     "settling_resets",
@@ -90,8 +92,8 @@ class CameraSettings:
 ROLE_CAMERA_SETTINGS = {
     CaptureMode.SLIDE: CameraSettings(
         # The backlight is PWM-driven. 20 ms spans two PWM cycles, which
-        # averages out rolling-shutter bands (visible at ~8.3 ms) without
-        # washing out the slide field.
+        # averages the rolling-shutter bands seen at the old 8.3 ms setting
+        # without washing out the slide field.
         exposure_us=20000,
         contrast=1.8,
         sharpness=1.5,
@@ -316,10 +318,11 @@ class CaptureController:
                     self.camera.capture_still(
                         path,
                         settings=self.settings if settings is None else settings,
-                        # Request each role's still at its own resolution
-                        # (slides native half-res, blocks full sensor res)
-                        # rather than downscaling at publish. Unknown roles
-                        # fall back to still_dimensions.
+                        # Tier-3 (#186 follow-up): request each role's still at its
+                        # own configured resolution (slides shoot native half-res,
+                        # blocks stay full sensor res) instead of always capturing
+                        # full-res and downscaling at publish. Falls back to the
+                        # flat still_dimensions default if the role is unknown.
                         size=CAPTURE_DIMENSIONS.get(
                             self.session.mode.value, self.configuration.still_dimensions
                         ),

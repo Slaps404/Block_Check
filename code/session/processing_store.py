@@ -1,4 +1,4 @@
-"""Canonical SQLite session state and durable processing artifacts."""
+"""Canonical SQLite session state and durable processing artifacts (#201 slice 4)."""
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor, wait
@@ -81,16 +81,19 @@ from session.matching_corpus import (
 )
 
 
-# Durable Hybrid Candidate Pool artifact names, one pair per WORK
-# ORDER (not per session; see the CREATE TABLE comment below), living under
+# #269: durable Hybrid Candidate Pool artifact names, one pair per WORK
+# ORDER (not per session -- #250 was a deliberate v1 simplification the
+# CREATE TABLE comment below explains), living under
 # ``<session_dir>/work_orders/`` alongside the existing
 # ``work_order_{id:06d}_verdicts.csv``/``_sheets`` artifacts. Schema-versioned
-# so a format change can be detected on read rather than guessed.
+# so a future format change can be detected on read rather than guessed;
+# bumped to 2 for #269's manifest shape change (work_order_id/session_number
+# now recorded in the manifest body, not just the DB row).
 _HYBRID_POOL_SCHEMA_VERSION = 3
 _HYBRID_POOL_MANIFEST_SUFFIX = "_hybrid_pool.json"
 _HYBRID_POOL_ARCHIVE_SUFFIX = "_hybrid_pool.npz"
 
-# The durable string values sessions.session_mode is allowed to hold --
+# #269: the durable string values sessions.session_mode is allowed to hold --
 # exactly SessionMode's own values, so start_session rejects a typo/garbage
 # mode loudly at session-creation time (a startup-shaped call, not a
 # per-poll/per-tick path) rather than persisting a value nothing else
@@ -100,13 +103,14 @@ _VALID_SESSION_MODES = frozenset(mode.value for mode in SessionMode)
 
 @dataclass(frozen=True)
 class HybridCandidatePool:
-    """The immutable, durable Hybrid Candidate Pool for one frozen WORK ORDER.
+    """The immutable, durable Hybrid Candidate Pool for one frozen WORK ORDER
+    (#250, re-keyed per-work-order by #269).
 
     Process-local only -- never crosses the Pi/``RemoteProcessingStore`` wire
     (fingerprints/score caches are ``numpy`` arrays, and ``transport.wire``
     deliberately refuses to serialize those), so this is not a
     ``transport.wire``-registered type. It is read by ``ProcessingStore.hybrid_pool``
-    for processing-computer-local consumption (the per-slide Hybrid job);
+    for processing-computer-local consumption (the future #251 per-slide job);
     nothing that reads it recomputes ``fingerprints``/``score_caches``.
     """
 
@@ -131,8 +135,8 @@ def _save_hybrid_pool_archive(
     """Durably persist every frozen block's cache + fingerprint vectors once.
 
     One compressed archive for the whole pool (not one file per block): the
-    pool is owned by the work order, not by any individual block or pair,
-    so one artifact mirrors that ownership.
+    pool is owned by the work order, not by any individual block or pair
+    (#250 acceptance criterion), so one artifact mirrors that ownership.
     """
     arrays: dict[str, np.ndarray] = {}
     for block_id in block_ids:
@@ -159,7 +163,7 @@ def _save_hybrid_pool_archive(
 def _load_hybrid_pool_archive(
     path: Path, *, block_ids: Sequence[str], descriptor_names: Sequence[str],
 ) -> tuple[dict[str, dict[str, np.ndarray]], dict[str, LockedScoreCache]]:
-    """Read back one pool archive with zero recomputation."""
+    """Read back one pool archive with zero recomputation (#250 durability)."""
     fingerprints: dict[str, dict[str, np.ndarray]] = {}
     score_caches: dict[str, LockedScoreCache] = {}
     with np.load(path) as archive:
@@ -181,16 +185,16 @@ def _load_hybrid_pool_archive(
 def _pool_specimen_fingerprint(
     pool: "HybridCandidatePool", block_id: str,
 ) -> SpecimenFingerprint:
-    """Build one frozen pool block's retrieval fingerprint for FREE.
+    """Build one frozen pool block's #253 retrieval fingerprint for FREE.
 
     ``pool.fingerprints``/``pool.score_caches`` already hold everything
-    needed -- the descriptor vectors and normalized mask built exactly
+    needed -- the descriptor vectors and normalized mask #250 built exactly
     once at freeze time and durably persisted (``hybrid_pools`` row +
     ``.npz`` archive). This is pure reshaping of already-computed,
     already-loaded ``numpy`` arrays into ``SpecimenFingerprint``'s shape: no
     cv2, no I/O, no descriptor recomputation. ``construction_ns=0`` is a
     placeholder (the real per-descriptor build duration was only meaningful
-    once, at freeze time, and is not persisted); nothing downstream consults
+    once, at freeze time, and is not persisted); nothing #253 reads consults
     it (`compare_descriptor_values` only reads ``.vector``).
     """
     return SpecimenFingerprint(
@@ -207,12 +211,12 @@ def _slide_specimen_fingerprint(
     fingerprint_builder: Callable[[np.ndarray], Mapping[str, DescriptorValue]],
     slide_cache: LockedScoreCache,
 ) -> SpecimenFingerprint:
-    """Build one slide's retrieval fingerprint.
+    """Build one slide's #253 retrieval fingerprint.
 
     Unlike ``_pool_specimen_fingerprint``, this genuinely computes something
     new each job: a slide is never frozen ahead of time, so its descriptor
     vectors cannot be precomputed. Reuses the SAME injectable
-    ``fingerprint_builder`` seam ``freeze_hybrid_pool`` already calls
+    ``fingerprint_builder`` seam #250's ``freeze_hybrid_pool`` already calls
     for every pool block, on the same normalized mask shape, rather than a
     second code path.
     """
@@ -296,7 +300,7 @@ class ProcessingStore:
         self._uses_default_block_preprocessor = preprocessor is None
         self.slide_preprocessor = slide_preprocessor or preprocess_slide
         self.work_order_scorer = work_order_scorer or default_work_order_scorer
-        # Injectable seams for the Hybrid Candidate Pool freeze, mirroring
+        # #250: injectable seams for the Hybrid Candidate Pool freeze, mirroring
         # `preprocessor`/`slide_preprocessor` above -- tests inject a counting
         # wrapper to prove fingerprints/caches are built exactly once per
         # usable block, never re-entered on a later read.
@@ -313,7 +317,7 @@ class ProcessingStore:
         self._jobs_lock = Lock()
         self._events: dict[int, list[WorkflowEvent]] = {}
         self._events_lock = Lock()
-        # Serializes the ENTIRE freeze_hybrid_pool body per
+        # #250 review F4: serializes the ENTIRE freeze_hybrid_pool body per
         # session. Freeze does multi-second file/CV work -- well past the
         # RPC client's 10s timeout -- so a retried duplicate request can
         # otherwise run concurrently with the original attempt, corrupting
@@ -322,7 +326,7 @@ class ProcessingStore:
         # locks_guard` only protects the dict's own get-or-create.
         self._hybrid_freeze_locks: dict[int, Lock] = {}
         self._hybrid_freeze_locks_guard = Lock()
-        # `_emit` alone is in-memory-only (lost on
+        # #250 review F1/F5: `_emit` alone is in-memory-only (lost on
         # restart); a handful of call sites additionally need a durable,
         # on-disk trace of "why" (a Finish-Blocks bounce reason, a swallowed
         # per-block exception) that survives a crash/restart.
@@ -346,7 +350,7 @@ class ProcessingStore:
 
     def _initialize(self) -> None:
         with self._connect() as db:
-            # An older `hybrid_pools` table was session-keyed with no
+            # #269: the shipped `hybrid_pools` was session-keyed with no
             # `work_order_id`, so `CREATE TABLE IF NOT EXISTS` below would
             # no-op and every `hybrid_pool` call would raise. Dev-only data,
             # so drop and recreate rather than copy forward.
@@ -564,10 +568,10 @@ class ProcessingStore:
             for name, decl in (
                 ("finalized_at", "TEXT"),
                 ("last_finalization_error", "TEXT"),
-                # Durable session scoring mode, written once at
+                # #269: durable session scoring mode, written once at
                 # start_session, so finish_work_order/_recover_work_orders
                 # read it directly instead of inferring it from whether a
-                # hybrid_pools row happens to exist. Older rows default to
+                # hybrid_pools row happens to exist. Pre-#269 rows default to
                 # 'normal', which answers the only question it controls.
                 ("session_mode", "TEXT NOT NULL DEFAULT 'normal'"),
             ):
@@ -604,37 +608,37 @@ class ProcessingStore:
                 ("top_score", "REAL"),
                 ("runner_up_score", "REAL"),
                 ("match_margin", "REAL"),
-                # The durable retrieval per-slide job queue.
+                # #252/ADR 0017: the durable retrieval per-slide job queue.
                 # States: 'queued'/'preparing'/'scoring'/'complete'/'error',
-                # plus 'superseded'. NULL means "not a retrieval job"
+                # plus 'superseded' (#256). NULL means "not a retrieval job"
                 # (every NORMAL row, Hybrid out-of-pool row, pre-queue row)
                 # and must stay the read signal for "no background job".
                 ("job_state", "TEXT"),
-                # Durable audit evidence for one slide's Heuristic
+                # #253: durable audit evidence for one slide's Heuristic
                 # Candidate Band selection (`_persist_candidate_selection`).
                 # Additive ALTER, same reasoning as `job_state` immediately
                 # above: `slide_captures` already has real committed rows, so
                 # a bare `CREATE TABLE IF NOT EXISTS` would silently no-op and
                 # every write to this column would raise `OperationalError:
-                # no such column` on an older database. NULL means "no
+                # no such column` on a real pre-#253 database. NULL means "no
                 # selection was ever recorded for this slide" -- every
-                # NORMAL/OPEN_RETRIEVAL row, and every older Hybrid row.
+                # NORMAL/OPEN_RETRIEVAL row, and every pre-#253 Hybrid row.
                 ("candidate_selection_json", "TEXT"),
-                # Durable Hybrid Shadow safety evidence -- complete-pool
+                # #254: durable Hybrid Shadow safety evidence -- complete-pool
                 # verdict vs. proposed-Hybrid-subset verdict, both margins, and
                 # the candidate/pruned id sets. NULL means not a shadow slide,
                 # a gate-failed slide, or a degraded persist (never an error
                 # job_state). Analysis evidence only: no kiosk screen or CSV
                 # reads it.
                 ("shadow_comparison_json", "TEXT"),
-                # Scheduling-order key for the Hybrid per-slide job
+                # #255: scheduling-order key for the Hybrid per-slide job
                 # queue. NULL means ordinary FIFO by captured_at/capture_id.
                 # Non-NULL sorts ahead of every NULL row, smallest first;
-                # an accepted recapture is the only writer, so recaptures
+                # #256's accepted recapture is the only writer, so recaptures
                 # jump the queue live and after restart
                 # (`_recover_retrieval_jobs` orders by this same column).
                 ("priority", "INTEGER"),
-                # Durable per-slide Hybrid worker timing.
+                # #258: durable per-slide Hybrid worker timing.
                 # `profile_enabled=1` is the one gate `list_hybrid_profile_rows`
                 # filters on, so no `--profile` means nothing is collected or
                 # exposed; every other column here is NULL when it is 0.
@@ -673,7 +677,7 @@ class ProcessingStore:
         # Sessions have no session_number of their own yet (this call MINTS
         # one), so the ledger is keyed on the placeholder session_number 0,
         # which real sessions (autoincrement from 1) never collide with.
-        # session_mode is hashed alongside started_at so a replayed
+        # #269: session_mode is hashed alongside started_at so a replayed
         # request_id with a DIFFERENT mode raises, mirroring the existing
         # started_at-mismatch-raises contract.
         fingerprint = (
@@ -720,12 +724,12 @@ class ProcessingStore:
     def _session_mode(self, session_number: int) -> str:
         """Read the persisted ``sessions.session_mode`` for one session.
 
-        The durable fact ``finish_work_order``/``_recover_work_orders``
+        #269: the durable fact ``finish_work_order``/``_recover_work_orders``
         gate the N-by-N scoring path on, instead of inferring Hybrid-ness from
         whether a ``hybrid_pools`` row happens to exist (see the design-gap
         note on ``finish_work_order``).
 
-        Fails CLOSED (raises) for an unknown session number,
+        #269 FIX5d: fails CLOSED (raises) for an unknown session number,
         rather than defaulting to ``'normal'``. Defaulting to ``'normal'``
         here is a safety-gate failure-OPEN bug: this is the one fact
         ``finish_work_order`` uses to decide whether a work order may run
@@ -812,7 +816,7 @@ class ProcessingStore:
     ) -> None:
         """Durably record one original response inside the caller's transaction.
 
-        Collision-tolerant: a concurrent duplicate-
+        Collision-tolerant (#250 review F4): a concurrent duplicate-
         ``request_id`` retry that raced past its own ``_ledger_hit`` check
         (e.g. a slow mutating call outliving the RPC client's timeout) can
         try to insert this exact ``(session_number, method, request_id)`` row
@@ -997,21 +1001,24 @@ class ProcessingStore:
         self, db: sqlite3.Connection, session_number: int,
         *, work_order_id: int | None = None,
     ) -> tuple[list[tuple[str, str]], int]:
-        """Auto-accept-failed-as-unusable + unresolved-count, shared by
+        """#187 auto-accept-failed-as-unusable + unresolved-count, shared by
         `try_enter_slides` (NORMAL/OPEN_RETRIEVAL) and `freeze_hybrid_pool`
         (HYBRID/HYBRID_SHADOW) so the rule cannot drift between the two drain
-        paths.
+        paths (#250 review F8).
 
         Must run inside the caller's own `BEGIN IMMEDIATE` transaction --
         `db` is the caller's connection, never a fresh one -- so the
         auto-accept mutation and the unresolved count it feeds are read and
         written atomically together.
 
-        `work_order_id` is OPTIONAL and defaults to `None`, which keeps
-        `try_enter_slides`'s session-only scoping (NORMAL/OPEN_RETRIEVAL never
-        pass it). Only `freeze_hybrid_pool` passes a real `work_order_id`,
-        scoping BOTH the auto-accept mutation and the unresolved count to that
-        work order's own rows so no other work order's rows contaminate them.
+        `work_order_id` is OPTIONAL and defaults to `None`, which preserves
+        `try_enter_slides`'s existing session-only scoping byte-for-byte
+        (NORMAL/OPEN_RETRIEVAL never pass it). #269 review: only
+        `freeze_hybrid_pool` passes a real `work_order_id`, scoping BOTH the
+        auto-accept mutation and the unresolved count to that work order's
+        own rows -- closing, for these two queries, the same cross-work-
+        order-contamination gap #269 already closed for the candidate
+        `SELECT` in `freeze_hybrid_pool` itself.
         """
         auto_accepted: list[tuple[str, str]] = []
         work_order_clause = "" if work_order_id is None else " AND work_order_id=?"
@@ -1049,7 +1056,7 @@ class ProcessingStore:
     def try_enter_slides(self, session_number: int) -> bool:
         """Atomically enter slides only when every block has a terminal outcome.
 
-        Failed preprocessing is auto-accepted as unusable during drain so
+        #187: failed preprocessing is auto-accepted as unusable during drain so
         one bad segment cannot stall the whole session on Processing… Recapture
         remains available while still in the blocks phase.
         """
@@ -1076,14 +1083,14 @@ class ProcessingStore:
         return entered
 
     def _hybrid_freeze_lock(self, session_number: int) -> Lock:
-        """The per-session in-process lock serializing `freeze_hybrid_pool`."""
+        """The per-session in-process lock serializing `freeze_hybrid_pool`
+        (#250 review F4)."""
         with self._hybrid_freeze_locks_guard:
             return self._hybrid_freeze_locks.setdefault(session_number, Lock())
 
     def _log_durable(self, session_number: int, kind: str, message: str) -> None:
-        """Append one durable line to `<session_dir>/events.log`.
-
-        `_emit` alone appends only to `self._events`, an in-memory
+        """Append one durable line to `<session_dir>/events.log` (#250 review
+        F1/F5). `_emit` alone appends only to `self._events`, an in-memory
         list that is lost on restart -- fine for the kiosk's live poll, not
         fine for "why did Finish Blocks bounce"/"why did every block fail"
         surviving a crash or restart. Best-effort: a logging failure here
@@ -1114,9 +1121,9 @@ class ProcessingStore:
         self, session_number: int, kind: str, message: str, exc: BaseException
     ) -> None:
         """`_log_durable`, with the swallowed exception's full traceback
-        appended: fail-closed demotion must stay silent to the *drain*,
-        never to the durable record an operator/developer can read after
-        the fact."""
+        appended (#250 review F5): fail-closed demotion must stay silent to
+        the *drain*, never to the durable record an operator/developer can
+        read after the fact."""
         rendered = "".join(
             traceback.format_exception(type(exc), exc, exc.__traceback__)
         )
@@ -1125,7 +1132,7 @@ class ProcessingStore:
     def _hybrid_pool_block_ids_for_out_of_pool_guard(
         self, db: sqlite3.Connection, session_number: int, work_order_id: int,
     ) -> frozenset[str]:
-        """The narrow membership read `record_slide_capture`'s
+        """#251: the narrow membership read `record_slide_capture`'s
         Out-of-Pool Claim guard needs -- just this ONE work order's frozen
         `block_ids`, on the connection already open in the caller's
         transaction.
@@ -1173,18 +1180,18 @@ class ProcessingStore:
         """CONTEXT.md "Usable Hybrid Block": unique identity (the ``sets``
         primary key already guarantees this), durable capture, successful
         canonical preparation, and passed block quality checks -- judged from
-        the block alone, before any slide exists to pair it with.
+        the block alone (#250), before any slide exists to pair it with.
 
         Returns the loaded ``PreparedResult`` too when usable, so the caller
         never re-reads the mask PNG a second time to build the fingerprint/
-        score cache.
+        score cache (#250 review F9).
 
         Never raises: every failure mode (missing/corrupt files, a bad mask)
         demotes the block to "not usable" with a reason instead of
-        propagating -- durably logged with a full traceback first, so a
-        systemic defect (e.g. a misconfigured descriptor name) is diagnosable
-        instead of merely "0 usable blocks" for every capture. This matters
-        because it runs on the same drain path a
+        propagating -- durably logged with a full traceback first (#250
+        review F5), so a systemic defect (e.g. a misconfigured descriptor
+        name) is diagnosable instead of merely "0 usable blocks" for every
+        capture. This matters because it runs on the same drain path a
         background poll tick can trigger (``SessionWorkflow.poll_drain``),
         where an uncaught exception would stop capture entirely, not just
         this one freeze attempt.
@@ -1226,14 +1233,14 @@ class ProcessingStore:
     ) -> HybridPoolFreezeResult:
         """<2 usable blocks (or a configuration defect caught before ever
         reaching that count): do not freeze, do not abandon -- return to
-        block capture with a clear message.
+        block capture with a clear message (#250 acceptance criterion).
 
         The caller composes ``message``; this helper only performs the
         mechanical bounce: phase repair, the operator-visible event, a
         durable log line (`_emit` alone is in-memory-only and would be lost
-        on restart), and ledger-replay stability for a
-        retried ``request_id`` (without this, a replay takes
-        the ``phase != 'draining_blocks'`` branch above and returns a
+        on restart -- #250 review F1), and ledger-replay stability for a
+        retried ``request_id`` (#250 review F11: without this, a replay took
+        the ``phase != 'draining_blocks'`` branch above and returned a
         DIFFERENT message than the original call, violating the documented
         `_LEDGERED` "replay returns the same response" contract).
         """
@@ -1263,13 +1270,13 @@ class ProcessingStore:
         candidate_configuration: Mapping[str, object] | None = None,
         request_id: str | None = None,
     ) -> HybridPoolFreezeResult:
-        """One-way Finish-Blocks freeze of the Hybrid Candidate Pool,
-        keyed per WORK ORDER, not per session.
+        """One-way Finish-Blocks freeze of the Hybrid Candidate Pool (#250),
+        keyed per WORK ORDER, not per session (#269).
 
         Called via ``SessionWorkflow.poll_drain`` only in HYBRID/HYBRID_SHADOW
         once ``begin_block_drain`` has started the drain. Waits for every
         block to resolve like ``try_enter_slides`` (sharing ``_resolve_block_
-        drain``'s auto-accept-failed-as-unusable rule), then keys every
+        drain``'s #187 auto-accept-failed-as-unusable rule), then keys every
         ``hybrid_pools`` lookup, insert, and artifact path on the open work
         order's id. That is the isolation invariant's enforcement point: a
         pool frozen for order A is physically addressed by A's id, so order B
@@ -1319,7 +1326,7 @@ class ProcessingStore:
                     )
                     if hit:
                         return store_wire.loads_as(HybridPoolFreezeResult, cached)
-                # Resolve the pool's real key FIRST -- mirrors
+                # #269: resolve the pool's real key FIRST -- mirrors
                 # start_work_order's own lifecycle_state='capturing' lookup.
                 open_work_order = db.execute(
                     """SELECT work_order_id FROM work_orders
@@ -1339,12 +1346,12 @@ class ProcessingStore:
                     if work_order_id is not None else None
                 )
                 if existing is not None:
-                    # Repair phase even on the already-frozen
+                    # #250 review F3: repair phase even on the already-frozen
                     # branch. Without this, a session whose phase somehow
                     # re-entered 'draining_blocks' after freezing (proven
                     # reachable; see tests/test_hybrid_pool_freeze.py) would
                     # stay stuck there forever, since poll_drain calls this
-                    # every second.
+                    # every second and lands on this branch.
                     db.execute(
                         "UPDATE sessions SET phase='slides' "
                         "WHERE session_number=? AND phase='draining_blocks'",
@@ -1374,7 +1381,7 @@ class ProcessingStore:
                         return result
                     if work_order_id is None:
                         # No open work-order bracket to freeze, which is the default
-                        # path: `begin_block_drain` already flipped phase to
+                        # path: #250's `begin_block_drain` already flipped phase to
                         # 'draining_blocks', so returning without bouncing back to
                         # 'blocks' live-locks the session (`scan_block` refuses outside
                         # 'blocks', and `poll_drain` calls this every second). Fall
@@ -1405,7 +1412,7 @@ class ProcessingStore:
                             auto_accepted, unresolved = self._resolve_block_drain(
                                 db, session_number, work_order_id=work_order_id
                             )
-                            # Scoped to THIS work order's
+                            # #269 isolation fix: scoped to THIS work order's
                             # own rows. Without `AND work_order_id=?`, a
                             # second work order in the same session would
                             # also pick up every earlier (already-'complete')
@@ -1440,7 +1447,7 @@ class ProcessingStore:
                 return already_frozen_result
 
             if no_open_work_order:
-                # Bounce through the SAME helper every other
+                # #269 FIX1: bounce through the SAME helper every other
                 # insufficient-freeze branch uses, so phase returns to
                 # 'blocks' (never stays stuck in 'draining_blocks') with a
                 # durable, emitted, operator-legible reason -- exactly like
@@ -1488,7 +1495,7 @@ class ProcessingStore:
                     )
             if len(usable_block_ids) < 2:
                 if len(candidate_rows) >= 2 and not usable_block_ids:
-                    # Distinguish "every candidate block
+                    # #250 review F5: distinguish "every candidate block
                     # errored" from "not enough blocks were captured" -- both
                     # produced the same misleading "Only 0 usable block(s)"
                     # message before.
@@ -1515,7 +1522,7 @@ class ProcessingStore:
             # order -- normalize once (the cache build), then read
             # descriptors off that SAME normalized mask, never off the raw
             # block mask. Reuses the PreparedResult the usability check
-            # already loaded: the block mask PNG is decoded
+            # already loaded (#250 review F9): the block mask PNG is decoded
             # exactly once per freeze, never twice.
             fingerprints: dict[str, dict[str, np.ndarray]] = {}
             score_caches: dict[str, LockedScoreCache] = {}
@@ -1546,7 +1553,7 @@ class ProcessingStore:
 
             if len(frozen_block_ids) < 2:
                 if usable_block_ids and not frozen_block_ids:
-                    # Every usable block errored identically
+                    # #250 review F5: every usable block errored identically
                     # at fingerprint construction (proven reachable: a
                     # descriptor name absent from the catalog) -- name that,
                     # rather than the generic "Only 0 usable block(s)".
@@ -1571,7 +1578,7 @@ class ProcessingStore:
 
             session = self._session_identity(session_number)
             frozen_at = datetime.now(timezone.utc).isoformat()
-            # Artifacts live under <session_dir>/work_orders/, named by
+            # #269: artifacts live under <session_dir>/work_orders/, named by
             # work_order_id -- the same convention as the existing
             # work_order_{id:06d}_verdicts.csv/_sheets artifacts, and the
             # on-disk half of the isolation invariant (a second work order's
@@ -1656,12 +1663,12 @@ class ProcessingStore:
     def hybrid_pool(self, work_order_id: int) -> HybridCandidatePool | None:
         """Read the frozen Hybrid Candidate Pool back from durable storage.
 
-        Keyed by ``work_order_id``, not ``session_number`` -- see the
+        #269: keyed by ``work_order_id``, not ``session_number`` -- see the
         ``hybrid_pools`` CREATE TABLE comment. Pure read: never calls
         ``fingerprint_builder``/``score_cache_builder``. This is what proves
         the freeze is durable across a restart -- a fresh ``ProcessingStore``
         pointed at the same ``root`` can call this and get the identical pool
-        without recomputing anything.
+        without recomputing anything (#250's "built once" TDD requirement).
         Process-local only (see ``HybridCandidatePool``); not part of the
         ``/rpc`` surface, so it has no ``RemoteProcessingStore`` proxy or
         whitelist entry.
@@ -1669,9 +1676,12 @@ class ProcessingStore:
         The SQLite ``hybrid_pools`` row is authoritative for ``block_ids``/
         ``descriptor_names``/``session_number`` (read straight from it above);
         the manifest JSON is a second, human/audit-readable copy of the same
-        facts. This method validates the manifest's ``schema_version``
-        against ``_HYBRID_POOL_SCHEMA_VERSION`` on every read and raises a
-        clear ``ValueError`` if the manifest or archive is missing, corrupt, or the
+        facts. #250 review F7: this method DOES validate the manifest's
+        ``schema_version`` against ``_HYBRID_POOL_SCHEMA_VERSION`` on every
+        read (making that module-level constant's stated purpose -- "a future
+        format change can be detected on read rather than guessed" --
+        actually true, rather than merely claimed) and raises a clear
+        ``ValueError`` if the manifest or archive is missing, corrupt, or the
         wrong version, rather than silently reading only from the SQLite row
         and the archive.
         """
@@ -1732,12 +1742,12 @@ class ProcessingStore:
         *,
         mask_quality_fallback_reason: str | None = None,
     ) -> CandidateSelection:
-        """Rank an already-loaded Hybrid Candidate Pool against one
+        """#253: rank an already-loaded Hybrid Candidate Pool against one
         already-built slide ``LockedScoreCache`` and return the Heuristic
         Candidate Band selection -- WITHOUT scoring anything.
 
         Selection, separated out from ``_score_hybrid_slide``'s scoring, so
-        it is independently callable: Hybrid Shadow calls this exact
+        it is independently callable: #254 (Hybrid Shadow) calls this exact
         method (``store.select_hybrid_candidates(pool, claim_id,
         slide_cache)``, with its own ``pool = store.hybrid_pool(work_order_id)``
         already in hand) to observe what the band would have selected without
@@ -1745,16 +1755,16 @@ class ProcessingStore:
         calls it, with the SAME already-loaded ``pool`` it needed anyway,
         then goes on to score. Taking ``pool`` rather than ``work_order_id``
         is deliberate: ``self.hybrid_pool`` re-reads the SQLite row + ``.npz``
-        archive from disk on every call (a "pure read" contract, no
+        archive from disk on every call (#250's "pure read" contract, no
         in-memory cache across calls) -- a second internal lookup here would
         silently double that I/O on every scored slide.
 
         Every pool block's fingerprint is built via ``_pool_specimen_fingerprint``
-        from data ``freeze_hybrid_pool`` already computed once and
+        from data #250's ``freeze_hybrid_pool`` already computed once and
         durably persisted (``pool.fingerprints``/``.score_caches``) -- no
         cv2, no recomputation. Only the slide's fingerprint is genuinely
         built here, per job, via the same injectable ``self.fingerprint_builder``
-        seam the freeze already uses for pool blocks (``_slide_specimen_fingerprint``).
+        seam #250 already uses for pool blocks (``_slide_specimen_fingerprint``).
         """
         pool_fingerprints = {
             block_id: _pool_specimen_fingerprint(pool, block_id)
@@ -2127,7 +2137,7 @@ class ProcessingStore:
         - `preparing`/`scoring`: the process restarted mid-job, nothing about
           the slide failed, so this returns to `queued` and is resubmitted.
           Landing here as `error` would invent a system failure.
-        - `error`: left alone. The operator has an explicit retry
+        - `error`: left alone. #256 gives the operator an explicit retry
           verb; resubmitting here would bypass that decision.
         - `superseded`: left alone, never resurrected. Supersession means
           this capture is no longer the active job for its slide.
@@ -2145,7 +2155,7 @@ class ProcessingStore:
             db.execute("BEGIN IMMEDIATE")
             # Nothing about an interrupted mid-flight job failed -- the
             # PROCESS restarted -- so it returns to 'queued', never 'error'.
-            # A profiled row's mid-flight stage indicator is reset to
+            # #258: a profiled row's mid-flight stage indicator is reset to
             # 'queue_wait' along with it -- the worker never actually reached
             # 'complete', so its last-recorded stage would otherwise show a
             # phantom "still scoring" for a job that has not even resumed
@@ -2406,7 +2416,7 @@ class ProcessingStore:
         Returns ``True`` when a handheld slide scan for ``block_id`` may be
         stashed for the next capture, and ``False`` when that block already
         carries a durable verdict -- the same ``verdict IS NOT NULL`` condition
-        ``resolve_claim`` rejects post-capture (see :meth:`claim_slide_verdict`).
+        ``resolve_claim`` rejects post-capture.
         On a duplicate it emits ``duplicate_slide_scan`` so the kiosk can flash
         the operator immediately, before a capture cycle is spent. A block id
         absent from the session inventory is not a duplicate.
@@ -2439,16 +2449,16 @@ class ProcessingStore:
     ) -> str:
         """Durably store one slide still and its complete identity audit.
 
-        ``priority`` is the durable retrieval job scheduling-order key
+        ``priority`` (#255) is the durable retrieval job scheduling-order key
         (see the ``slide_captures.priority`` migration comment): ``None``
         (the default) is an ordinary job, scheduled FIFO by
         ``captured_at``/``capture_id`` alongside every other ordinary job.
         A caller that needs its job to run ahead of the ordinary queue --
-        an accepted Hybrid recapture is the one real use -- passes a lower
+        #256's accepted recapture is the one real use -- passes a lower
         integer (e.g. ``0``). Open Retrieval uses the ordinary FIFO priority;
         NORMAL and Hybrid out-of-pool captures do not gain a ``job_state``.
 
-        ``profile`` is this capture's ``--profile`` gate, mirroring
+        ``profile`` (#258) is this capture's ``--profile`` gate, mirroring
         ``receive_capture``'s own ``profile`` parameter for blocks. It is
         only ever meaningful for an accepted, in-pool Hybrid claim (see
         ``accepted_hybrid_claim`` below). Open Retrieval has a job lifecycle
@@ -2540,7 +2550,7 @@ class ProcessingStore:
                 int(open_work_order["work_order_id"])
                 if open_work_order is not None else None
             )
-            # An Out-of-Pool Claim -- a Hybrid slide whose claimed
+            # #251: an Out-of-Pool Claim -- a Hybrid slide whose claimed
             # block is absent from ITS OWN work order's frozen Hybrid
             # Candidate Pool. Decided HERE, inside the same durable
             # transaction that already resolved `stamped_work_order_id`,
@@ -2560,7 +2570,7 @@ class ProcessingStore:
                     db, session_number, stamped_work_order_id,
                 )
             )
-            # The accept branch -- a successful, in-pool Hybrid claim.
+            # #252: the accept branch -- a successful, in-pool Hybrid claim.
             # Neither the `stamped_work_order_id is None` fork above (that's
             # NORMAL/unstamped inline scoring) nor `out_of_pool_claim` (an
             # identity mismatch) covers this shape, so before this it was
@@ -2587,7 +2597,7 @@ class ProcessingStore:
                 accepted_hybrid_claim or accepted_open_retrieval_claim
             )
             job_state = "queued" if accepted_retrieval_claim else None
-            # Only an accepted, in-pool Hybrid claim ever gets a
+            # #258: only an accepted, in-pool Hybrid claim ever gets a
             # `job_state`/worker to profile -- gated identically to
             # `job_state`/`priority` immediately above, by construction, not
             # by a later display filter. `profile_shadow` is stamped from the
@@ -2658,10 +2668,10 @@ class ProcessingStore:
                 request_id=cascade_request_id,
             )
         elif out_of_pool_claim:
-            # Identity mismatch alone -- never scoring -- gets its
+            # #251: identity mismatch alone -- never scoring -- gets its
             # REVIEW immediately, same as the `stamped_work_order_id is
             # None` branch above, instead of deferring like an in-pool
-            # Hybrid claim does.
+            # Hybrid claim does today (left untouched for #252).
             cascade_request_id = (
                 f"{request_id}:claim" if request_id is not None else None
             )
@@ -2670,12 +2680,12 @@ class ProcessingStore:
                 request_id=cascade_request_id,
             )
         elif accepted_retrieval_claim:
-            # The durable `job_state='queued'` row is already committed;
+            # #252: the durable `job_state='queued'` row is already committed;
             # only the disposable Future is submitted here, after that
             # transaction closed, so the station acknowledges on commit rather
             # than waiting on scoring. Gated on `pending is None` so a retried
             # request_id cannot submit a second job. A crash between commit and
-            # submit leaves a 'queued' row with no Future; restart
+            # submit leaves a 'queued' row with no Future; #255 restart
             # recovery resumes it, not this path.
             if pending is None and start_job:
                 # `accepted_hybrid_claim` already guarantees both are set;
@@ -2702,7 +2712,7 @@ class ProcessingStore:
     def retry_hybrid_slide(
         self, session_number: int, capture_id: str, *, request_id: str | None = None,
     ) -> bool:
-        """Operator-triggered retry of a Hybrid Processing Error.
+        """#256: operator-triggered retry of a Hybrid Processing Error.
 
         Re-runs `_score_hybrid_slide` against the SAME durably saved capture
         bytes already on disk (`capture_path`) -- never a new photo, exactly
@@ -2744,7 +2754,7 @@ class ProcessingStore:
                 (session_number, capture_id),
             ).fetchone()
             if row is not None:
-                # The row's own durable `profile_enabled` (set once at
+                # #258: the row's own durable `profile_enabled` (set once at
                 # its original enqueue -- see `record_slide_capture`) carries
                 # forward unchanged; a retry re-runs the SAME durable job, it
                 # does not re-decide whether to profile it. Its stage
@@ -2799,7 +2809,7 @@ class ProcessingStore:
         request_id: str | None = None,
         source_token: str | None = None,
     ) -> RecaptureOutcome:
-        """An operator-accepted recapture for one Hybrid slide capture.
+        """#256: an operator-accepted recapture for one Hybrid slide capture.
 
         Supersession happens only when ``result``'s decoded claim equals the
         superseded row's own claimed block, checked structurally here rather
@@ -2816,7 +2826,7 @@ class ProcessingStore:
         means the new claim already belongs to the same frozen pool, so no
         Out-of-Pool check is needed.
 
-        The new row gets ``job_state='queued'`` and ``priority=0`` so
+        The new row gets ``job_state='queued'`` and ``priority=0`` (#255) so
         it runs ahead of the ordinary FIFO queue once the active job
         finishes; the single-worker executor has no preemption.
 
@@ -2824,7 +2834,7 @@ class ProcessingStore:
         transaction, from whatever state it holds, except when it already is.
         Not restricting this to ``'error'`` is deliberate: a retry may still
         be mid-flight, and superseding it regardless is what lets
-        `_score_hybrid_slide`'s stale-write CAS drop that job's late
+        `_score_hybrid_slide`'s #255 stale-write CAS drop that job's late
         write instead of clobbering the new result.
 
         The background job is submitted only after the transaction commits.
@@ -2909,7 +2919,7 @@ class ProcessingStore:
             attempts_json = json.dumps(
                 [asdict(attempt) for attempt in result.attempts], sort_keys=True
             )
-            # The NEW row inherits whether the superseded capture was
+            # #258: the NEW row inherits whether the superseded capture was
             # profiled -- the operator did not get a fresh `--profile` choice
             # for a recapture -- but gets its OWN fresh enqueue timestamp,
             # since this is genuinely a new queue period for a brand-new
@@ -2990,7 +3000,7 @@ class ProcessingStore:
         *,
         request_id: str | None = None,
     ) -> ClaimOutcome:
-        """Out-of-Pool Claim: write the immediate REVIEW verdict for a
+        """#251 Out-of-Pool Claim: write the immediate REVIEW verdict for a
         Hybrid slide whose claimed block is absent from ITS OWN work
         order's frozen Hybrid Candidate Pool (CONTEXT.md "Out-of-Pool
         Claim").
@@ -3003,9 +3013,9 @@ class ProcessingStore:
         isolation test's scenario). That row belongs to the other work
         order and must never be read or written by this claim: doing so
         would either corrupt the other work order's block row or, worse,
-        actually run scoring against it, leaking across work orders. No
-        CV/preparation ever runs on this path; the REVIEW is reached by
-        identity mismatch alone.
+        actually run scoring against it -- reopening the exact
+        cross-work-order leak #269 closed. No CV/preparation ever runs on
+        this path; the REVIEW is reached by identity mismatch alone.
         """
         slide_path = Path(slide_path)
         fingerprint = (
@@ -3138,13 +3148,14 @@ class ProcessingStore:
         """Prepare a readable slide for QA, independent of identity lookup.
 
         `fail_closed=True` (the default -- `resolve_claim` and
-        `claim_out_of_pool_block` both rely on it) swallows a
+        `_reject_out_of_pool_claim` both rely on it) swallows a
         `self.slide_preprocessor` exception into a `PreparationFailure`: "a
         crash must never skip a verdict" for those callers, since a
         `PreparationFailure` still flows into `decide_claim`'s quality
         gates and lands as an ordinary REVIEW.
 
-        `_score_hybrid_slide` passes `fail_closed=False`. It draws a
+        `_score_hybrid_slide` and `_score_open_retrieval_slide` pass
+        `fail_closed=False`. It draws a
         deliberate line `resolve_claim` does not need: `cv2.imread`
         returning `None` (an expected, common capture problem) still comes
         back as a `PreparationFailure` -- never raises -- but a genuine
@@ -3230,10 +3241,10 @@ class ProcessingStore:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             if row is not None:
-                # Stale-write protection. A Hybrid worker passes the
+                # #255 stale-write protection. A Hybrid worker passes the
                 # `job_state` its capture had when it started scoring; the
                 # correlated subquery re-reads that row atomically inside this
-                # UPDATE's WHERE clause, so a concurrent supersession makes
+                # UPDATE's WHERE clause, so a concurrent supersession (#256) makes
                 # this write affect zero rows. Without it a superseded job that
                 # finishes first wins the `verdict IS NULL` race and permanently
                 # blocks the active job's correct write. `expected_job_state` is
@@ -3343,7 +3354,7 @@ class ProcessingStore:
         slide_result: PreparedResult,
         decision: ClaimDecision,
     ) -> None:
-        # Block/Slide thumbs+display need only raw captures. Overlay
+        # Block/Slide thumbs+display need only raw captures (#236). Overlay
         # PNG/JPEG additionally need prepared masks + a locked pose.
         if block_img is None and slide_img is None:
             return
@@ -3496,7 +3507,7 @@ class ProcessingStore:
         return tuple(captures)
 
     def get_slide_capture(self, session_number: int, capture_id: str) -> dict[str, object]:
-        """Mirror of ``get_set`` for one slide capture row."""
+        """Mirror of ``get_set`` for one slide capture row (mirrors #93 pattern)."""
         with self._connect() as db:
             row = db.execute(
                 "SELECT * FROM slide_captures WHERE session_number=? AND capture_id=?",
@@ -3509,7 +3520,7 @@ class ProcessingStore:
         return capture
 
     # -----------------------------------------------------------------
-    # Work-order-scoped N^2 retrieval mode (ADR 0009).
+    # Work-order-scoped N^2 retrieval mode (#149, ADR 0009).
     #
     # A work order is the operator's explicit start/finish capture bracket.
     # `scan_block`/`record_slide_capture` stamp every row created while one
@@ -3526,7 +3537,7 @@ class ProcessingStore:
         second `capturing` row, mirroring `finish_work_order`'s existing
         SELECT-before-write guard.
 
-        `scan_block` stamps a new `sets` row's `work_order_id`
+        #269 FIX3: `scan_block` stamps a new `sets` row's `work_order_id`
         from whichever work order happens to be open AT SCAN TIME -- `NULL`
         if none is. A block scanned (and even fully captured/prepared)
         before this call has no way back into a bracket on its own:
@@ -3612,18 +3623,17 @@ class ProcessingStore:
         aggregate CSV/results-ready finalizer after those jobs. Hybrid modes
         already own their per-slide result lifecycle and remain finalized.
 
-        HYBRID/HYBRID_SHADOW sessions must never run the full N-by-N
+        #269: HYBRID/HYBRID_SHADOW sessions must never run the full N-by-N
         path -- the whole point of the Hybrid Candidate Pool. The
         `capturing -> finalized` commit always happens (closing the bracket
         is mode-agnostic), but the `finalized -> scoring` commit and the job
         submission are gated on the durable `sessions.session_mode`, read
         directly rather than inferred from whether a `hybrid_pools` row
-        happens to exist (a Hybrid work
-        order that failed to freeze -- fewer than 2 usable blocks -- has no
-        `hybrid_pools` row at all, so an existence check would wrongly fall
-        through to full N-by-N scoring in exactly the mode that exists to
-        avoid it). A Hybrid work order therefore stays `finalized` after this
-        call; the per-slide Hybrid jobs drive it to results-ready.
+        happens to exist: a Hybrid work order that failed to freeze -- fewer
+        than 2 usable blocks -- has no `hybrid_pools` row at all, so an
+        existence check would wrongly fall through to full N-by-N scoring in
+        exactly the mode that exists to avoid it. A Hybrid work order
+        therefore stays `finalized` after this call.
         """
         fingerprint = (
             self._fingerprint({"start_job": bool(start_job)})
@@ -3813,10 +3823,10 @@ class ProcessingStore:
     def list_results_ready_work_orders(
         self, session_number: int
     ) -> tuple[dict[str, object], ...]:
-        """The kiosk results table's data source: one row per slide,
+        """The kiosk results table's data source (#150): one row per slide,
         aggregated across EVERY ``results_ready`` work order in the session
         -- not a single-order picker -- so any order finished this session
-        is viewable without re-scanning. Pure read of columns
+        is viewable without re-scanning. Pure read of columns #149's
         ``_finalize_claim`` already populates; no new schema, no CSV
         re-parsing. ``_finalize_claim`` writes the verdict to ``sets`` (the
         canonical home) when a matching set row exists, and only falls back
@@ -3876,7 +3886,7 @@ class ProcessingStore:
 
         "ERROR"/"PENDING" exist only in this projection and are never
         written durably; internal lifecycle states must never reach a caller.
-        A ``superseded`` row is excluded by the WHERE clause rather
+        A ``superseded`` row (#256) is excluded by the WHERE clause rather
         than mapped: its stale verdict would be indistinguishable from the
         active result. A block mid-recapture therefore shows no row for one
         moment, which an operator waits out, rather than a wrong verdict they
@@ -3958,7 +3968,7 @@ class ProcessingStore:
     def list_hybrid_profile_rows(
         self, session_number: int
     ) -> tuple[dict[str, object], ...]:
-        """The one durable source for `profile_report.py`'s
+        """#258: the one durable source for `profile_report.py`'s
         `project_profile_rows` -- one row per Hybrid slide capture profiled
         in this session (`profile_enabled=1`), across every work order.
         Copies `list_hybrid_results`' structure rather than sharing a query,
@@ -4012,7 +4022,7 @@ class ProcessingStore:
     def _recover_work_orders(self) -> None:
         """Recover batch scoring or Open Retrieval audit finalization.
 
-        Gated on the persisted `sessions.session_mode`, excluding
+        #269: gated on the persisted `sessions.session_mode`, excluding
         HYBRID/HYBRID_SHADOW, for the exact reason `finish_work_order` is --
         this runs at `ProcessingStore.__init__`/`_initialize` time, in a
         freshly started process with no in-memory `SessionWorkflow`/
@@ -4130,7 +4140,7 @@ class ProcessingStore:
                         role="slide", reason=str(exc)
                     )
                 # Decoded frame is used only to build slide_results above; it
-                # is never retained past this iteration (the batch
+                # is never retained past this iteration (#185 -- the batch
                 # path must stay O(1) memory, not O(N) frames held across the
                 # N^2 scoring barrier below).
                 del img
@@ -4185,11 +4195,13 @@ class ProcessingStore:
                 # and this finalize/QC step are separated by the N^2 scoring
                 # barrier, so a decode-once frame can't span both without
                 # holding all N captures' frames resident through scoring
-                # (no batch-memory buildup). _finalize_claim writes
-                # claim_qc.png for EVERY verdict (not just REVIEW) and does
-                # not decode for itself, so this decode is unconditional.
-                # REVIEW additionally reuses this same frame for the
-                # flagged-pair sheets below instead of a second decode.
+                # (#185 -- no batch-memory buildup). _finalize_claim writes
+                # claim_qc.png for EVERY verdict (not just REVIEW) and no
+                # longer decodes for itself, so this decode is unconditional
+                # -- matching origin/main, where _finalize_claim always
+                # decoded the slide. REVIEW additionally reuses this same
+                # frame for the flagged-pair sheets below instead of a
+                # second decode.
                 slide_img = cv2.imread(str(slide_path))
                 self._finalize_claim(
                     session.number, claimed_block, capture_id, slide_path, row, decision,
@@ -4302,7 +4314,7 @@ class ProcessingStore:
         profile: bool = False,
         profile_queued_ns: int | None = None,
     ) -> None:
-        """Submit one accepted, in-pool Hybrid slide's disposable
+        """#252: submit one accepted, in-pool Hybrid slide's disposable
         in-memory Future, mirroring `_submit_preprocessing`'s shape exactly so
         `wait_for_jobs()` drains this job too. Runs on the SAME single-worker
         `self._executor` -- no second executor, no second thread; ordinary
@@ -4310,7 +4322,7 @@ class ProcessingStore:
         share one sequential, FIFO queue, per the issue's explicit
         "parallel workers are out of scope" call-out.
 
-        ``profile``/``profile_queued_ns`` are threaded straight through
+        ``profile``/``profile_queued_ns`` (#258) are threaded straight through
         to `_score_hybrid_slide`, mirroring `_submit_preprocessing`'s own
         pass-through of the block equivalents.
         """
@@ -4359,7 +4371,7 @@ class ProcessingStore:
         self, capture_id: str, *, expected: str, new_state: str,
     ) -> bool:
         """CAS entry-transition write for `_score_hybrid_slide`'s own
-        `job_state` advances (the completion/error CAS writes'
+        `job_state` advances (the #255-completion/#255-error CAS writes'
         sibling for the two ENTRY transitions those never covered): the row
         only advances to ``new_state`` when it is still exactly
         ``expected`` -- the state this worker's own submission (a fresh
@@ -4384,7 +4396,7 @@ class ProcessingStore:
         return updated == 1
 
     def _set_hybrid_profile_stage(self, capture_id: str, stage: str) -> None:
-        """Durable "which of `PROFILE_STAGE_ORDER` is the worker
+        """#258: durable "which of `PROFILE_STAGE_ORDER` is the worker
         currently inside" marker for a still-pending profiled row -- the one
         `list_hybrid_profile_rows`/`project_profile_rows` read as a pending
         row's `stage`. Callers gate every call on `profile` themselves (this
@@ -4403,7 +4415,7 @@ class ProcessingStore:
         selection: CandidateSelection | None,
         selection_error: str | None,
     ) -> None:
-        """Durable audit evidence for one slide's Heuristic Candidate
+        """#253: durable audit evidence for one slide's Heuristic Candidate
         Band selection, so a pruned block can never be confused with a block
         that was never scanned in this work order -- ``evaluate_work_order``
         treats a missing key as "not scanned", and without this record that
@@ -4441,7 +4453,7 @@ class ProcessingStore:
         claim_id: str,
         complete_verdict: WorkOrderVerdict,
     ) -> None:
-        """Durable Hybrid Shadow safety-comparison evidence.
+        """#254: durable Hybrid Shadow safety-comparison evidence.
 
         ``complete_scores``/``complete_verdict`` are the SAME map and verdict
         `_score_hybrid_slide` already produced from its one complete accurate
@@ -4708,17 +4720,17 @@ class ProcessingStore:
         profile: bool = False,
         profile_queued_ns: int | None = None,
     ) -> None:
-        """The sequential background worker for one accepted, in-pool
+        """#252: the sequential background worker for one accepted, in-pool
         Hybrid slide claim.
 
         Slide preparation and quality checks run here rather than
         synchronously on the acknowledgment path inside `resolve_claim`,
-        keeping that wait off capture's critical path. Decode
+        which is the wait #252 removes from capture's critical path. Decode
         and prepare share `_prepare_slide_for_artifacts`; the gate check and
         everything after it is this worker's own, and it never calls
         `resolve_claim`.
 
-        Scores only the Heuristic Candidate Band plus the claim, not
+        #253: scores only the Heuristic Candidate Band plus the claim, not
         the entire frozen pool. Falls back permanently to the whole pool
         whenever selection raises, reports `fallback_required`, or fails
         `validate_selection`. A pruned block is absent from the resulting
@@ -4728,7 +4740,7 @@ class ProcessingStore:
         verdict goes through `_finalize_claim`, the same writer
         `resolve_claim` and `_score_work_order` use.
 
-        Hybrid Shadow: selection still runs, so the audit and the
+        #254 (Hybrid Shadow): selection still runs, so the audit and the
         "what Hybrid would have scored" set match Hybrid's, but `is_shadow`
         forces `scoring_ids` to the whole pool. That one substitution is why
         no pair is ever scored twice: a shadow slide gets exactly
@@ -4740,7 +4752,7 @@ class ProcessingStore:
         a second score. A persistence failure there is logged and leaves
         `shadow_comparison_json` NULL rather than failing the job.
 
-        With ``profile`` on, five stages are timed via the injectable
+        #258: with ``profile`` on, five stages are timed via the injectable
         ``self._profile_clock_ns`` and persisted in the same final CAS write
         that commits `job_state='complete'`: queue wait, preparation,
         heuristic selection (stopped before scoring, so it is never inflated
@@ -4757,13 +4769,13 @@ class ProcessingStore:
         `job_state='complete'`. Selection failure is caught inside this
         method's own try block so a selection bug cannot masquerade as ERROR.
 
-        Restart recovery belongs to `_recover_retrieval_jobs`, which
+        #255: restart recovery belongs to `_recover_retrieval_jobs`, which
         reads exactly these `job_state` transitions. Every write below is
         conditioned on `job_state` still being what this worker expects, so
-        a job superseded mid-flight cannot clobber the active result.
+        a job superseded mid-flight (#256) cannot clobber the active result.
         """
         is_shadow = session.session_mode == SessionMode.HYBRID_SHADOW.value
-        # Taken at the very top of the worker, before anything else --
+        # #258: taken at the very top of the worker, before anything else --
         # this is "queue wait ends, preparation begins" for BOTH the
         # persisted stage breakdown and the durable `profile_current_stage`
         # indicator a pending row's console/screen line reads.
@@ -4805,7 +4817,7 @@ class ProcessingStore:
                 mask_gate = _check_mask_quality("slide", slide_result.mask)
                 if mask_gate is not None:
                     gate_failure_reason = mask_gate.reason
-            # Preparation ends here for BOTH outcomes -- decode/prepare
+            # #258: preparation ends here for BOTH outcomes -- decode/prepare
             # plus the quality-gate check itself, whether or not it passed.
             preparation_finished_ns = self._profile_clock_ns() if profile else None
 
@@ -4832,10 +4844,10 @@ class ProcessingStore:
             score_results: dict[str, ProductionScoreResult] = {}
             # Populated only in the no-gate-failure branch below; stays None
             # for a gate-failed slide (nothing was scored, so there is no
-            # subset to derive a shadow comparison from -- mirrors
+            # subset to derive a #254 shadow comparison from -- mirrors
             # `candidate_selection_json` staying NULL on gate failure too).
             hybrid_scoring_ids: tuple[str, ...] | None = None
-            # Only populated in the no-gate-failure branch below -- a
+            # #258: only populated in the no-gate-failure branch below -- a
             # gate-failed slide never reaches selection or scoring, so both
             # stay None and both stage keys are simply absent from the
             # persisted breakdown (never a fabricated zero).
@@ -4855,8 +4867,8 @@ class ProcessingStore:
                 assert isinstance(slide_result, PreparedSpecimen)
                 slide_cache = self.score_cache_builder(slide_result)
 
-                # Rank the frozen pool cheaply first. Hybrid uses the ranking
-                # to choose what to score; Hybrid Shadow uses it only to
+                # #253: rank the frozen pool cheaply first. Hybrid uses the ranking
+                # to choose what to score; Hybrid Shadow (#254) uses it only to
                 # record what Hybrid would have scored. `accurate_scoring_ids`
                 # always includes the claim. A failed selection is a permanent
                 # fallback to complete-pool scoring, never `job_state='error'`.
@@ -4884,20 +4896,20 @@ class ProcessingStore:
                     hybrid_scoring_ids = pool.block_ids
                 else:
                     hybrid_scoring_ids = selection.accurate_scoring_ids
-                # Heuristic selection ends here, BEFORE `score_routed_
+                # #258: heuristic selection ends here, BEFORE `score_routed_
                 # caches` runs below -- this is what keeps the selection
                 # timing honest; it must never include scoring time.
                 selection_finished_ns = self._profile_clock_ns() if profile else None
                 if profile:
                     self._set_hybrid_profile_stage(capture_id, "accurate_scoring")
 
-                # Hybrid Shadow always scores the WHOLE frozen pool --
+                # #254: Hybrid Shadow always scores the WHOLE frozen pool --
                 # one complete accurate pass -- instead of the Heuristic
                 # Candidate Band subset. This is the ONLY behavioral fork
                 # between the two modes; everything else (selection,
                 # gate-checking, audit persistence, `_finalize_claim`) is
                 # identical code for both. Plain Hybrid's `scoring_ids` is
-                # exactly `hybrid_scoring_ids`.
+                # unchanged from #253: exactly `hybrid_scoring_ids`.
                 scoring_ids: tuple[str, ...] = (
                     pool.block_ids if is_shadow else hybrid_scoring_ids
                 )
@@ -4908,7 +4920,7 @@ class ProcessingStore:
                     )
                     for pool_block_id in scoring_ids
                 }
-                # Accurate scoring ends here -- shadow's row genuinely
+                # #258: accurate scoring ends here -- shadow's row genuinely
                 # paid the complete O(pool) cost through this same line
                 # (`scoring_ids` was the whole pool for shadow, above), so
                 # its timing is real, just never comparable to pruned
@@ -4924,7 +4936,7 @@ class ProcessingStore:
 
             verdict = evaluate_work_order(candidate_scores, block_id)
 
-            # Derive (never re-score) the proposed Hybrid verdict by
+            # #254: derive (never re-score) the proposed Hybrid verdict by
             # filtering the just-computed COMPLETE map down to what real
             # Hybrid would have scored, and record the safety comparison.
             # `hybrid_scoring_ids is None` only on a gate-failed slide (never
@@ -4992,7 +5004,7 @@ class ProcessingStore:
                 )
             # `_finalize_claim`'s own docstring note on `expected_job_state`
             # for the concrete race this closes. A late completion from a
-            # job that lost this race (e.g. superseded mid-flight)
+            # job that lost this race (e.g. superseded by #256 mid-flight)
             # is a durable, non-fatal outcome, never an exception: log it
             # and return without touching top_block/near_miss_blocks/
             # job_state below, so it cannot clobber whatever the active job
@@ -5032,7 +5044,7 @@ class ProcessingStore:
                 decision=decision,
             )
             del block_img
-            # Taken right before the final CAS write, so "artifact
+            # #258: taken right before the final CAS write, so "artifact
             # write" covers everything from the end of scoring (or, on a
             # gate-failed slide, the end of preparation) through the score
             # audit, `_finalize_claim`, and the slide overlay above -- the
@@ -5287,7 +5299,7 @@ class ProcessingStore:
                    WHERE session_number=? AND success=0 ORDER BY captured_at""",
                 (session.number,),
             ).fetchall()
-            # A dismissed block (operator resolved a preprocessing
+            # #188: a dismissed block (operator resolved a preprocessing
             # failure as unusable) is not real work left to resume -- exclude
             # it so an all-dismissed session doesn't misread as "unfinished."
             blocks_captured = db.execute(
@@ -5425,7 +5437,7 @@ class ProcessingStore:
         *,
         request_id: str | None = None,
     ) -> None:
-        """Append one row to `<session_dir>/profile_summary.csv`.
+        """Append one row to `<session_dir>/profile_summary.csv` (#168).
 
         Opt-in tracer slice: called only when `PiCaptureRuntime.profile` is
         true, so profile-off sessions never create this file. One row per
@@ -5462,7 +5474,7 @@ class ProcessingStore:
             # transactional with SQLite; a crash between the atomic file
             # write and the ledger COMMIT could roll back the ledger row and
             # let a retry duplicate the row. Accepted for opt-in diagnostic
-            # profiling data -- not worth a two-phase-commit dance.
+            # profiling data (#168) -- not worth a two-phase-commit dance.
             _atomic_bytes(path, buffer.getvalue().encode("utf-8"))
             if request_id is not None:
                 self._ledger_record(
@@ -5883,7 +5895,7 @@ def default_work_order_scorer(
     block_results: Mapping[str, PreparedResult],
     slide_results: Mapping[str, PreparedResult],
 ) -> WorkOrderScoringResult:
-    """Score every slide-block pair in one work order (ADR 0009).
+    """Score every slide-block pair in one work order (#149, ADR 0009).
 
     Reuses ``pipeline.decide_claim`` (``pair_composition.compose_prepared_pair``
     under the hood) -- the same production scorer ``resolve_claim`` uses for
@@ -5891,7 +5903,7 @@ def default_work_order_scorer(
     NOT import ``tools/scoring_diagnostics/pair_diagnostics.py``: that would
     violate the ``code/`` -> ``tools/`` architecture boundary.
 
-    Per-item / per-pair boundary (ADR 0011): the 256x256
+    Per-item / per-pair boundary (ADR 0011, issue #158): the 256x256
     normalization + component-feature cache (``build_locked_score_cache``)
     depends only on one specimen, so a pre-pass builds it once per item
     (M+K) instead of once per pair (2*M*K). Cache lookup keys on object
@@ -5946,7 +5958,7 @@ def default_work_order_scorer(
 def format_profile_summary_row(
     capture_id: str, fields: Mapping[str, object]
 ) -> dict[str, object]:
-    """Pure dict-to-row shaping for `ProcessingStore.record_profile_capture`.
+    """Pure dict-to-row shaping for `ProcessingStore.record_profile_capture` (#168).
 
     `fields` is the stage-timing subset of `SuccessfulCapture.metadata`;
     only the keys present in `CAPTURE_STAGE_TIMING_KEYS` are carried over.

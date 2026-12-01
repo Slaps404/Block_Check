@@ -1,4 +1,4 @@
-"""Pure-formatter tests for `code/session/profile_report.py`.
+"""#258: pure-formatter tests for `code/session/profile_report.py`.
 
 This module has NO clock, NO I/O, NO store access -- every test here drives
 it with a literal `now_ns` and literal raw row dicts (the shape
@@ -22,7 +22,7 @@ from session.profile_report import (
 
 # The exact durable-lifecycle strings that must NEVER reach a caller of
 # either renderer -- `sets`/`slide_captures.job_state` values other than the
-# four visible states, plus 'superseded'.
+# four visible states, plus 'superseded' (#256).
 _INTERNAL_LIFECYCLE_STRINGS = ("queued", "preparing", "scoring", "complete", "superseded")
 
 
@@ -237,8 +237,8 @@ def test_no_internal_lifecycle_string_appears_in_any_rendered_value():
 
 
 def test_missing_or_null_stage_values_on_an_old_row_do_not_raise():
-    """A row written before stage timing existed (or one with a NULL
-    stage_ms_json/queued_ns) must degrade gracefully, never raise."""
+    """A pre-#258 row (or one with a NULL stage_ms_json/queued_ns) must
+    degrade gracefully, never raise."""
     raw_rows = [
         {"capture_id": "cap-old", "block_id": "77777777", "job_state": "queued"},
         {

@@ -13,6 +13,13 @@ copying them into project context.
 
 ## Do Not Repeat
 
+- Do not equate reopening Picamera2 in the same Python process with resetting
+  the camera stack. Session 231 repeatedly reopened but never received a frame;
+  the Pi logged buffer-release driver warnings, and relaunching the application
+  recovered without a Pi reboot. Timeout-only tests did not cover that failure.
+  Keep the hardware driver in a replaceable process, preserve only portable
+  controls, and verify recovery with real process replacement and hardware QA.
+
 - Do not make a newly synced Pi client require a newly added PC receiver RPC
   at startup without either coordinated receiver restart or a narrow
   rolling-upgrade fallback. `Sync-LJIPi` updates Pi files only; an already
