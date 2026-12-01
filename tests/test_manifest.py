@@ -1,4 +1,4 @@
-"""Tests for manifest loading and validation.
+"""Tests for manifest loading and validation (issue #16).
 
 Tests cover valid manifests, missing fields, duplicate IDs, missing files,
 and repeated-block/multiple-slide claims.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 
-from session.manifest import ClaimRow, ManifestValidationError, load_manifest
+from session.manifest import ManifestValidationError, load_manifest
 
 
 # ---------------------------------------------------------------------------

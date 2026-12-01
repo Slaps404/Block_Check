@@ -1,8 +1,10 @@
-"""The request_id idempotency ledger on ProcessingStore's mutating methods.
+"""TDD coverage for the request_id idempotency ledger (issue #114 final slice).
 
-The load-bearing rule under test throughout: passing `request_id=None`
-bypasses the ledger entirely (no ledger, no fingerprint), so in-process
-callers in `tests/test_session_workflow.py` are unaffected.
+Covers the four mutating methods the ledger activates for: `scan_block`,
+`record_slide_capture`, `resolve_claim`, and `record_event`. The load-bearing
+rule under test throughout: passing `request_id=None` must reproduce today's
+exact behavior (no ledger, no fingerprint) so the 63-test in-process seam in
+`tests/test_session_workflow.py` stays untouched.
 """
 from __future__ import annotations
 
@@ -351,7 +353,7 @@ def test_dismiss_block_same_request_id_different_reason_raises_value_error(tmp_p
 
 def test_dismiss_block_genuine_second_dismiss_still_raises(tmp_path):
     """A different request_id (or none) dismissing an already-unusable block
-    is still a genuine rejection -- the ledger must not swallow it."""
+    is still today's genuine rejection -- the ledger must not swallow it."""
     store = ProcessingStore(tmp_path / "processing", preprocessor=_FailingPreprocessor())
     session = store.start_session(started_at=STARTED_AT)
     block_id = _failed_block(store, session, tmp_path)
@@ -392,7 +394,7 @@ def test_start_session_same_request_id_different_started_at_raises_value_error(t
 def test_start_session_persists_session_mode_and_ledger_replay_with_a_different_mode_raises(
     tmp_path,
 ):
-    """session_mode is hashed into start_session's ledger fingerprint
+    """#269: session_mode is hashed into start_session's ledger fingerprint
     alongside started_at (mirrors the started_at-mismatch-raises contract
     directly above) -- a replayed request_id with a DIFFERENT mode is a
     genuine conflicting-request bug, not a legitimate replay, and must raise
@@ -538,12 +540,14 @@ def test_mark_waiting_for_slide_replay_does_not_clobber_a_newer_state(tmp_path):
 
 
 def test_every_rpc_method_is_classified_into_exactly_one_ledger_bucket():
-    """Any FUTURE new RPC method must force a classification decision here or
-    this test fails.
+    """Acceptance test for issue #196: any FUTURE new RPC method must force a
+    classification decision here or this test fails.
 
     Three buckets, pairwise disjoint, whose union is the full `_RPC_METHODS`
     whitelist:
-      - `_LEDGERED`: request_id-guarded via the request_ledger table.
+      - `_LEDGERED`: request_id-guarded via the request_ledger table (this
+        slice's methods, plus the earlier scan_block/finish_work_order/etc
+        slices).
       - `_REPLAY_SAFE_MUTATION`: mutating, but already idempotent on retry
         via SELECT-before-write guards or idempotent projections, so no
         ledger is needed.
@@ -566,8 +570,8 @@ def test_every_rpc_method_is_classified_into_exactly_one_ledger_bucket():
         "awaiting_capture_blocks", "wait_for_jobs", "get_set", "precheck_slide_scan",
         "slide_captures", "slide_recovery_state", "active_warnings", "summarize",
         "block_readiness", "events", "open_work_order_id", "has_work_orders",
-            "list_results_ready_work_orders", "list_hybrid_results",
-            "list_retrieval_results",
+        "list_results_ready_work_orders", "list_hybrid_results",
+        "list_retrieval_results",
         "list_hybrid_profile_rows",
     }
 
@@ -575,5 +579,3 @@ def test_every_rpc_method_is_classified_into_exactly_one_ledger_bucket():
     assert _LEDGERED & _READ_ONLY == set()
     assert _REPLAY_SAFE_MUTATION & _READ_ONLY == set()
     assert _LEDGERED | _REPLAY_SAFE_MUTATION | _READ_ONLY == set(_RPC_METHODS)
-
-

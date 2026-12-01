@@ -1,4 +1,4 @@
-"""Off-hardware coverage for the Pi-side session runtime.
+"""Off-hardware coverage for the Pi-side session runtime (issue #116).
 
 Drives `app.pi_session` (PiCaptureRuntime + the operator-loop core) against a
 REAL `LoopbackCaptureReceiver` + `ProcessingStore` with headless cameras.
@@ -205,7 +205,7 @@ def slide_phase_store(tmp_path):
 
 
 @pytest.fixture
-def hybrid_store(tmp_path, lightweight_qc_artifacts):
+def hybrid_store(tmp_path, lightweight_qc_artifacts):  # noqa: F811 (pytest fixture)
     """(store, session, local workflow) for a Hybrid session."""
     store, session = _new_session(
         tmp_path,
@@ -331,6 +331,17 @@ def test_run_one_command_help_unknown_and_blank_never_touch_the_workflow():
     assert run_pi_session.run_one_command(workflow, "help") == sheet
     assert run_pi_session.run_one_command(workflow, "delete_everything") == sheet
     assert run_pi_session.run_one_command(workflow, "   ") == ""
+
+
+def test_run_one_command_survives_camera_worker_dropout():
+    class CameraDownWorkflow:
+        def led_on(self, _level=None):
+            raise OSError("camera worker unavailable; waiting for reconnect")
+
+    rendered = run_pi_session.run_one_command(CameraDownWorkflow(), "led_on")
+
+    assert rendered.startswith("Camera problem, still running")
+    assert "waiting for reconnect" in rendered
 
 
 def test_run_one_command_bare_scan_block_shows_usage_without_calling_workflow():
@@ -575,6 +586,77 @@ def test_background_driver_advances_drain_after_block_preprocessing_completes(
             runtime.close()
 
 
+@pytest.mark.parametrize("restart_raises", [True, False])
+def test_camera_loop_retries_disconnect_until_frames_resume(monkeypatch, restart_raises):
+    runtime = _bare_runtime()
+    runtime._stop = Event()
+    runtime._lock = RLock()
+    runtime.last_error = None
+    runtime._action_logger = None
+    runtime.led_only_blocks = False
+    runtime.controller = SimpleNamespace(
+        configuration=SimpleNamespace(preview_fps=10.0)
+    )
+    attempts = []
+    waits = []
+    processed = []
+
+    class Camera:
+        def preview_frame(self):
+            if len(attempts) < 3:
+                raise OSError("camera disconnected")
+            return _empty_frame()
+
+        def restart_preview(self):
+            attempts.append(1)
+            if restart_raises and len(attempts) < 3:
+                raise OSError("camera still unavailable")
+
+    runtime.camera = Camera()
+
+    def process(frame, **kwargs):
+        processed.append(frame)
+        runtime._stop.set()
+
+    runtime.process_frame = process
+    runtime._poll_drain_if_needed = lambda: None
+    monkeypatch.setattr(runtime._stop, "wait", lambda delay: waits.append(delay) or False)
+    monkeypatch.setattr(run_pi_session.time, "sleep", lambda _: None)
+
+    runtime._camera_loop()
+
+    assert len(attempts) == 3
+    assert waits == [1.0, 1.0]
+    assert len(processed) == 1
+    assert runtime.last_error is None
+
+
+def test_camera_reconnect_wait_stops_on_shutdown(monkeypatch):
+    runtime = _bare_runtime()
+    runtime._stop = Event()
+    runtime._lock = RLock()
+    runtime._action_logger = None
+    runtime.led_only_blocks = False
+    attempts = []
+
+    def unavailable():
+        attempts.append(1)
+        raise OSError("camera disconnected")
+
+    runtime.camera = SimpleNamespace(
+        preview_frame=unavailable, restart_preview=unavailable
+    )
+
+    def shutdown(delay):
+        assert delay == 1.0
+        runtime._stop.set()
+        return True
+
+    monkeypatch.setattr(runtime._stop, "wait", shutdown)
+    runtime._camera_loop()
+    assert len(attempts) == 2
+
+
 def test_camera_loop_failure_is_written_to_the_operator_log():
     class _BrokenCamera:
         def preview_frame(self):
@@ -630,7 +712,7 @@ def test_preview_exposure_tracks_active_illumination(status, expected_variant):
 def test_process_frame_updates_preview_and_advances_capture_unless_paused(
     capture_paused,
 ):
-    """A paused workflow still refreshes the preview but never captures."""
+    """#257: a paused workflow still refreshes the preview but never captures."""
     handled = []
     runtime = _bare_runtime()
     runtime._lock = RLock()
@@ -748,14 +830,14 @@ def test_pi_capture_runtime_restores_fail_closed_slide_recovery_after_restart(
 
 
 # --------------------------------------------------------------------------
-# Work-order lifecycle gating (open retrieval, hybrid)
+# Work-order lifecycle gating (#153 open retrieval, #269 hybrid)
 # --------------------------------------------------------------------------
 
 
 def test_pi_capture_runtime_rejects_start_work_order_without_open_retrieval_flag(
     tmp_path,
 ):
-    """Without --open-retrieval the work-order verbs are rejected."""
+    """#153: without --open-retrieval the work-order verbs are rejected."""
     store, session = _new_session(tmp_path)
     runtime = _runtime(_build_local_workflow(tmp_path, store, session))
 
@@ -790,7 +872,7 @@ def test_pi_capture_runtime_start_and_finish_work_order_when_open_retrieval_enab
 def test_pi_capture_runtime_start_and_finish_work_order_when_hybrid_enabled(
     hybrid_store,
 ):
-    """The gate keys on session_mode, so the verbs unlock for Hybrid."""
+    """#269: the gate keys on session_mode, so the verbs unlock for Hybrid."""
     store, session, workflow = hybrid_store
     runtime = _runtime(workflow, hybrid=True)
 
@@ -819,7 +901,7 @@ def test_pi_capture_runtime_start_and_finish_work_order_when_hybrid_enabled(
 def test_pi_capture_runtime_multiple_work_orders_in_one_hybrid_session_freeze_independent_pools(
     hybrid_store,
 ):
-    """Sequential Hybrid work orders each freeze their own candidate pool."""
+    """#269: sequential Hybrid work orders each freeze their own candidate pool."""
     store, session, workflow = hybrid_store
     runtime = _runtime(workflow, hybrid=True)
 
@@ -849,7 +931,7 @@ def test_pi_capture_runtime_multiple_work_orders_in_one_hybrid_session_freeze_in
 
 
 # --------------------------------------------------------------------------
-# Boot-seed / toggle of PiCaptureRuntime.work_order_open
+# #155: boot-seed / toggle of PiCaptureRuntime.work_order_open
 # --------------------------------------------------------------------------
 
 
@@ -879,7 +961,7 @@ class _CountingTransport:
 def test_pi_capture_runtime_seeds_work_order_open_true_after_restart_mid_bracket(
     tmp_path, mode_kwarg,
 ):
-    """A restart mid-bracket comes up showing FINISH, not START."""
+    """#155/#269: a restart mid-bracket comes up showing FINISH, not START."""
     store, session = _new_session(
         tmp_path, session_mode=None if mode_kwarg == "open_retrieval" else mode_kwarg
     )
@@ -893,7 +975,7 @@ def test_pi_capture_runtime_seeds_work_order_open_true_after_restart_mid_bracket
 
     assert runtime.work_order_open is True
     assert runtime.has_work_orders is True
-    # open_retrieval stays narrowly OPEN_RETRIEVAL-only.
+    # #247 pin: open_retrieval stays narrowly OPEN_RETRIEVAL-only.
     assert runtime.open_retrieval is (mode_kwarg == "open_retrieval")
 
 
@@ -1082,7 +1164,7 @@ def test_scan_qr_in_slide_phase_skips_stash_when_precheck_rejects(
 def test_consume_capture_slide_result_exposes_slide_fields_and_stage_timings(
     tmp_path, slide_phase_store,
 ):
-    """The scanned-slide result keeps SlideQRResult fields plus split
+    """#171: the scanned-slide result keeps SlideQRResult fields plus split
     timings, and the camera QR decoder never runs once a slide is scanned."""
     store, session = slide_phase_store
 
@@ -1112,7 +1194,7 @@ def test_consume_capture_slide_result_exposes_slide_fields_and_stage_timings(
 
 
 # --------------------------------------------------------------------------
-# The scanner path never decodes the raster; unreadable stills still raise
+# #185: the scanner path never decodes the raster; unreadable stills still raise
 # --------------------------------------------------------------------------
 
 

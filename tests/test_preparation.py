@@ -1,4 +1,4 @@
-"""Tests for image preparation into comparable masks.
+"""Tests for image preparation into comparable masks (issue #17).
 
 All fixtures use synthetic in-memory images — no real image files needed.
 """
@@ -89,6 +89,16 @@ def test_valid_block_image_produces_specimen(tmp_path):
     assert result.segmentation_backend == "classical"
 
 
+def test_block_without_cassette_window_fails_closed(monkeypatch):
+    """No window means no dark gate, halo, clip or growth: route to REVIEW."""
+    import session.preparation as preparation
+
+    monkeypatch.setattr(preparation, "find_cassette_window", lambda *a, **k: None)
+    result = prepare_specimen_from_image(_block_tissue_image(), role="block")
+    assert isinstance(result, PreparationFailure)
+    assert "cassette window" in result.reason
+
+
 def test_valid_slide_image_produces_specimen(tmp_path):
     """Gray label strip must not stop slide preparation."""
     img_path = tmp_path / "slide.jpg"
@@ -126,6 +136,7 @@ def test_blank_image_returns_failure(role, image):
 # ---------------------------------------------------------------------------
 # Crop mask embed
 # ---------------------------------------------------------------------------
+
 
 def test_embed_crop_mask_places_crop_at_origin():
     full = np.zeros((100, 100), dtype=np.uint8)

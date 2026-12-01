@@ -1,4 +1,4 @@
-"""Store-time slide downscale in ``CaptureStore.publish``.
+"""Store-time slide downscale in ``CaptureStore.publish`` (issue #186, Task B4).
 
 The Pi sensor still shoots full resolution (``STILL_SIZE`` unchanged); this
 only shrinks the *stored/sent* slide PNG down to ``CAPTURE_DIMENSIONS["slide"]``

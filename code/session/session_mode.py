@@ -1,10 +1,10 @@
-"""Explicit, mutually exclusive session scoring mode.
+"""Explicit, mutually exclusive session scoring mode (#247 prefactor).
 
-Independent mode booleans on the Pi capture runtime (``open_retrieval``,
-``hybrid``, ``hybrid_shadow``) could be true at once, a meaningless state.
-This module expresses the mode as one explicit, exhaustive, four-member
-:class:`SessionMode` plus a pure resolver that rejects any conflicting
-combination loudly instead of picking a winner.
+Independent mode booleans (``open_retrieval``, ``hybrid``,
+``hybrid_shadow``) can be true at once, which is a meaningless state. This
+module resolves them into one explicit, exhaustive, four-member
+:class:`SessionMode` and rejects any conflicting combination loudly instead
+of picking a winner.
 
 ``--profile`` is a deliberately separate, orthogonal instrumentation axis
 (see CONTEXT.md "Profile Mode") -- it is not a scoring mode and has no
@@ -23,9 +23,10 @@ class SessionMode(Enum):
     """The four mutually exclusive session-wide scoring modes.
 
     ``NORMAL`` is closed-set per-slide verification (the default).
-    ``OPEN_RETRIEVAL`` is work-order-scoped retrieval (ADR 0009 / ADR 0016).
-    ``HYBRID`` and ``HYBRID_SHADOW`` freeze a Hybrid Candidate Pool at
-    Finish Blocks and score slides against it.
+    ``OPEN_RETRIEVAL`` scores each slide against every block in the bracket
+    (ADR 0009 / ADR 0016). ``HYBRID`` scores each slide against its frozen
+    Hybrid Candidate Pool; ``HYBRID_SHADOW`` derives that result from a
+    complete score map that stays verdict authority. See CONTEXT.md.
     """
 
     NORMAL = "normal"
@@ -34,10 +35,9 @@ class SessionMode(Enum):
     HYBRID_SHADOW = "hybrid_shadow"
 
 
-# Flag NAMES may be revised while mode semantics stay fixed. Every call
-# site (argparse, the PowerShell launcher help text, error messages) must
-# read this constant rather than the literal string, so a rename stays a
-# one-line change here.
+# Every call site (argparse, the PowerShell launcher help text, error
+# messages) must read these constants rather than the literal strings, so a
+# flag rename stays a one-line change here.
 OPEN_RETRIEVAL_FLAG = "--open-retrieval"
 HYBRID_FLAG = "--hybrid"
 HYBRID_SHADOW_FLAG = "--hybrid-shadow"

@@ -1,7 +1,7 @@
 """Real-image regression tests for the dark-absorbance tissue gate.
 
 Verifies that:
-  - Blocks 20 and 21 (dark-core spleen/liver & lung) have >= 90 % of their
+  - Blocks 20 and 21 (dark-core spleen/liver & lung) now have >= 90 % of their
     dark-core pixels covered by the mask.
   - Block 22 (knee, low-coverage regression guard) still has very low total
     mask coverage (< 2.5 %).

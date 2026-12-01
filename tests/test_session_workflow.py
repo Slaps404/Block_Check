@@ -1,5 +1,5 @@
 """Highest-level acceptance test for the fake-hardware session workflow,
-covering startup through summary and explicit finalization."""
+covering startup through summary and explicit finalization (#93-#100)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -305,7 +305,7 @@ def test_failed_slide_decode_waits_for_quiet_window_before_prompt(
 def test_capture_slide_stamps_exact_decode_outbox_send_durations_against_scripted_clock(
     tmp_path,
 ):
-    """Decode, outbox-write, and send-to-main-computer are each measured
+    """#171: decode, outbox-write, and send-to-main-computer are each measured
     off an injectable `clock=` seam (identical prior art to
     `CaptureController(clock=...)`), against exact scripted durations rather
     than a loose `>= 0` check.
@@ -736,7 +736,7 @@ def test_finish_blocks_is_resumable_across_disconnect_and_reports_drain_counts(t
 
 
 def test_failed_block_auto_unusable_on_drain_enters_slides(tmp_path):
-    """A failed segment must not stall Finish Blocks on Processing…"""
+    """#187: a failed segment must not stall Finish Blocks on Processing…"""
 
     def fail(_capture_path):
         raise ValueError("specimen could not be segmented")
@@ -767,7 +767,7 @@ def test_failed_block_auto_unusable_on_drain_enters_slides(tmp_path):
 
 
 def test_finish_blocks_in_hybrid_mode_freezes_pool_with_two_usable_blocks(tmp_path):
-    """Finish Blocks in HYBRID mode freezes the Hybrid Candidate Pool
+    """#250: Finish Blocks in HYBRID mode freezes the Hybrid Candidate Pool
     instead of unconditionally entering slides."""
     store = ProcessingStore(
         tmp_path / "processing", preprocessor=FastPreprocessor(),
@@ -783,9 +783,9 @@ def test_finish_blocks_in_hybrid_mode_freezes_pool_with_two_usable_blocks(tmp_pa
         session_mode=SessionMode.HYBRID,
         hybrid_descriptor_names=("fake_v1",),
     )
-    # Hybrid requires the same real work-order bracket as Open Retrieval:
-    # freeze_hybrid_pool resolves the open (capturing) work order internally
-    # and keys the pool on it.
+    # #269: Hybrid now requires the same real work-order bracket Open
+    # Retrieval already has -- freeze_hybrid_pool resolves the open
+    # (capturing) work order internally and keys the pool on it.
     work_order_id = workflow.start_work_order()
     workflow.capture_block(
         "51151378", _capture(tmp_path / "b1.png", 10), captured_at=STARTED_AT
@@ -805,7 +805,7 @@ def test_finish_blocks_in_hybrid_mode_freezes_pool_with_two_usable_blocks(tmp_pa
 
 
 def test_finish_blocks_in_hybrid_mode_with_one_block_returns_to_blocks(tmp_path):
-    """Fewer than two usable blocks does not freeze, does not abandon,
+    """#250: fewer than two usable blocks does not freeze, does not abandon,
     and leaves the work order usable (back to the blocks phase)."""
     store = ProcessingStore(
         tmp_path / "processing", preprocessor=FastPreprocessor(),
@@ -840,7 +840,7 @@ def test_finish_blocks_in_hybrid_mode_with_one_block_returns_to_blocks(tmp_path)
 def test_finish_blocks_in_normal_and_open_retrieval_modes_never_touch_hybrid_pool(
     tmp_path, session_mode
 ):
-    """NORMAL/OPEN_RETRIEVAL Finish Blocks behavior
+    """#250 acceptance criterion: NORMAL/OPEN_RETRIEVAL Finish Blocks behavior
     is unchanged -- a single captured block still enters slides directly
     (no Hybrid >=2 usable-block requirement), and no Hybrid Candidate Pool is
     ever created."""
@@ -861,9 +861,11 @@ def test_finish_blocks_in_normal_and_open_retrieval_modes_never_touch_hybrid_poo
     finished = workflow.finish_blocks()
 
     assert finished.phase == "slides"
-    # `hybrid_pool` is keyed by `work_order_id`, so querying it by
-    # `session.number` would pass vacuously. Assert the real invariant
-    # directly against the table instead.
+    # #269 FIX5b: `hybrid_pool`'s parameter is `work_order_id`, not
+    # `session_number` -- passing `session.number` here is a semantically
+    # wrong negative control that only ever passed vacuously (`hybrid_pools`
+    # is empty for NORMAL/OPEN_RETRIEVAL regardless of which id is queried).
+    # Assert the real invariant directly against the table instead.
     with store._connect() as db:
         count = db.execute("SELECT COUNT(*) AS n FROM hybrid_pools").fetchone()["n"]
     assert count == 0
@@ -1488,7 +1490,7 @@ def test_dismissed_block_reviews_claim_without_invoking_scorer(tmp_path):
 def test_evaluable_claim_invokes_slide_preprocessor_exactly_once(tmp_path):
     """Complements
     `test_dismissed_block_reviews_claim_without_invoking_scorer`: pins the
-    OTHER side of the hoisted `_prepare_slide_for_artifacts` call so a
+    OTHER side of af526f7's hoisted `_prepare_slide_for_artifacts` call so a
     future change cannot "fix" the not-evaluable leak by making
     `resolve_claim` stop preparing slides altogether. An evaluable block
     must still invoke `self.slide_preprocessor` -- exactly once, never
@@ -1919,7 +1921,7 @@ def test_summary_exposes_missing_slides_once_blocks_are_ready(tmp_path):
 
 
 def test_summary_exposes_blocks_captured_even_when_nothing_scored(tmp_path):
-    # sets_processed only counts verdicted pairs, so a session with real
+    # #188: sets_processed only counts verdicted pairs, so a session with real
     # blocks captured and zero slides scored yet must still surface a nonzero
     # "there is work here" signal via blocks_captured.
     store = ProcessingStore(tmp_path / "processing", preprocessor=FastPreprocessor())
@@ -1934,7 +1936,7 @@ def test_summary_exposes_blocks_captured_even_when_nothing_scored(tmp_path):
 
 
 def test_summary_excludes_dismissed_blocks_from_blocks_captured(tmp_path):
-    # A dismissed (resolved-unusable) block is not work left to resume --
+    # #188: a dismissed (resolved-unusable) block is not work left to resume --
     # an all-dismissed session must not misreport blocks_captured > 0.
     def preprocessor(capture_path):
         raise ValueError("no tissue found")
@@ -2399,7 +2401,7 @@ def test_export_and_metadata_failures_are_recorded_durably(tmp_path, monkeypatch
 
 
 # ---------------------------------------------------------------------------
-# Work-order-scoped N^2 retrieval mode (ADR 0009).
+# Work-order-scoped N^2 retrieval mode (#149, ADR 0009).
 #
 # A work order is the operator's explicit start/finish capture bracket. Every
 # block scan and slide capture stamped inside the bracket belongs to that work
@@ -2512,10 +2514,12 @@ def test_recover_work_orders_reenqueues_scoring_after_restart(tmp_path):
 
 
 def test_session_mode_fails_closed_for_an_unknown_session(tmp_path):
-    """`_session_mode` must fail closed (raise) for an unknown session.
-    `finish_work_order` uses it to decide whether a work order may run the
-    full N-by-N scoring path, so silently guessing "normal" (not Hybrid) for
-    a session it cannot find would fail open."""
+    """#269 review LOW finding 5d: `_session_mode` used to default to
+    'normal' for an unknown session number. That is a safety-gate
+    failure-OPEN bug: `finish_work_order` is the sole caller, and uses this
+    value to decide whether a work order may run the full N-by-N scoring
+    path -- silently guessing "not Hybrid" for a session it cannot find is
+    exactly backwards. It must fail closed (raise) instead."""
     store = ProcessingStore(tmp_path / "processing")
 
     with pytest.raises(ValueError, match="unknown session"):
@@ -2588,7 +2592,7 @@ def test_starting_the_next_work_order_returns_the_session_to_block_capture(tmp_p
 
 
 def test_start_work_order_is_idempotent_returns_existing_capturing_row(tmp_path):
-    """A double-tap on START WORK ORDER (retry, or a Pi restart landing
+    """#155: a double-tap on START WORK ORDER (retry, or a Pi restart landing
     mid-request) must not orphan an extra capturing row -- the second call
     reuses the SAME work order id the first call opened, mirroring the
     SELECT-before-INSERT guard `finish_work_order` already applies."""
@@ -2610,7 +2614,7 @@ def test_start_work_order_is_idempotent_returns_existing_capturing_row(tmp_path)
 
 
 def test_open_work_order_id_reflects_capturing_state_then_none_after_finish(tmp_path):
-    """The boot-seed read helper -- returns the open bracket's id while
+    """#155: the boot-seed read helper -- returns the open bracket's id while
     one is `capturing`, and None once it has been finished (or before any
     work order has ever started)."""
     root = tmp_path / "processing"
@@ -2795,7 +2799,7 @@ def _synthetic_specimen(role, seed):
 
 
 def test_work_order_scorer_hoists_normalization_cache_per_item_not_per_pair():
-    """ADR 0011: `default_work_order_scorer` must build
+    """ADR 0011 / issue #158: `default_work_order_scorer` must build
     `build_locked_score_cache` once per item (M+K), not once per pair (2*M*K),
     and the per-pair scores it produces must be unchanged (within 1e-9) from
     the old per-pair-rebuilding path (`decide_claim` with no `scorer=`
@@ -2823,7 +2827,7 @@ def test_work_order_scorer_hoists_normalization_cache_per_item_not_per_pair():
         call_counts["cached"] += 1
         return real_build_cache(specimen)
 
-    # (a) reference path: the per-pair loop body, `decide_claim` with no
+    # (a) default path: the old per-pair loop body, `decide_claim` with no
     # `scorer=` override so it falls through to `score_pair_result_routed`,
     # which rebuilds both caches on every single pair.
     with patch("verify.scorer.build_locked_score_cache", side_effect=counting_build_default):
@@ -2837,7 +2841,7 @@ def test_work_order_scorer_hoists_normalization_cache_per_item_not_per_pair():
                 row[block_id] = decision.score
             default_scores[slide_id] = row
 
-    # (b) cache-injected path via the production entry point.
+    # (b) new cache-injected path via the production entry point.
     with patch(
         "session.processing_store.build_locked_score_cache",
         side_effect=counting_build_cached,
@@ -2882,7 +2886,7 @@ def test_work_order_scorer_skips_cache_and_scorer_for_failed_item(failed_role):
 
 
 def test_pause_capture_and_resume_capture_toggle_pure_state_only(tmp_path):
-    """pause_capture/resume_capture must be pure in-process flags -- no
+    """#257: pause_capture/resume_capture must be pure in-process flags -- no
     store I/O, no job wait/cancel -- so background scoring and queued jobs
     are completely unaffected while Results is open. `wait_for_jobs_calls`
     is a real, non-vacuous assertion (not merely "no exception raised")."""
@@ -2905,7 +2909,7 @@ def test_pause_capture_and_resume_capture_toggle_pure_state_only(tmp_path):
 
 @pytest.mark.parametrize("mode", [SessionMode.HYBRID, SessionMode.HYBRID_SHADOW])
 def test_results_status_sources_hybrid_rows_from_list_hybrid_results(tmp_path, mode):
-    """HYBRID/HYBRID_SHADOW must read the dedicated Hybrid projection,
+    """#252: HYBRID/HYBRID_SHADOW must read the dedicated Hybrid projection,
     not the NORMAL/OPEN_RETRIEVAL batch-atomic reveal -- and must do so from
     ``self.session_mode`` (the durable, resume-carried value), never from
     whether rows/artifacts happen to exist."""
@@ -2971,7 +2975,7 @@ def test_results_status_normal_keeps_results_ready_projection(tmp_path):
 def test_results_status_degrades_to_empty_rows_when_list_hybrid_results_raises(
     tmp_path, mode,
 ):
-    """Blast-radius guard: ``results_status()`` runs on the kiosk's
+    """Blast-radius guard (#252): ``results_status()`` runs on the kiosk's
     poll path, which reaches ``_camera_loop``'s bare ``except Exception`` if
     anything escapes. Even though the store contract promises
     ``list_hybrid_results`` never raises on its own poll path, this proves
@@ -2986,9 +2990,9 @@ def test_results_status_degrades_to_empty_rows_when_list_hybrid_results_raises(
 
 
 def test_list_results_ready_work_orders_returns_per_slide_verdict_rows(tmp_path):
-    """The kiosk results table's data source -- every slide-capture row
+    """#150: the kiosk results table's data source -- every slide-capture row
     from every ``results_ready`` work order in the session, carrying the
-    verdict/claim_score/claim_reason/block_id/capture_id columns
+    verdict/claim_score/claim_reason/block_id/capture_id columns #149's
     ``_finalize_claim`` already populates. No new schema, no CSV re-parsing."""
     root = tmp_path / "processing"
     scorer = StubWorkOrderScorer()
@@ -3049,7 +3053,7 @@ def test_list_results_ready_work_orders_returns_per_slide_verdict_rows(tmp_path)
 
 
 def test_list_results_ready_work_orders_proxy_matches_local_store_over_rpc(tmp_path):
-    """The kiosk reads results through RemoteProcessingStore
+    """#149/#150/#153: the kiosk reads results through RemoteProcessingStore
     over /rpc, so the proxied per-slide verdict rows must equal the local
     store's rows -- not silently degrade to empty (the AttributeError gap that
     made results unreachable from the Pi)."""
@@ -3119,7 +3123,7 @@ def test_list_results_ready_work_orders_excludes_orders_still_capturing_or_scori
 
 
 # ---------------------------------------------------------------------------
-# Contact-sheet rendering for flagged pairs on REVIEW verdicts.
+# #151: contact-sheet rendering for flagged pairs on REVIEW verdicts.
 #
 # ``ProcessingStore`` accepts an injectable ``contact_sheet_renderer`` (same
 # seam shape as ``work_order_scorer``), and ``_score_work_order`` uses it to
@@ -3171,7 +3175,7 @@ def test_score_work_order_writes_a_sheet_for_both_top_match_and_claim_when_they_
     # The directory is persisted on the work order, sibling to the verdict CSV.
     assert sheets_dir.parent == Path(wo["verdict_csv_path"]).parent
 
-    # Each rendered sheet must self-identify which physical block it
+    # AC3: each rendered sheet must self-identify which physical block it
     # shows -- the block id must reach the header via role_label, not just
     # live in the filename.
     role_labels_by_block = {
@@ -3184,7 +3188,7 @@ def test_score_work_order_writes_a_sheet_for_both_top_match_and_claim_when_they_
 
 
 # ---------------------------------------------------------------------------
-# --profile: record_profile_capture must reach the RPC whitelist
+# --profile (#168): record_profile_capture must reach the RPC whitelist
 # ---------------------------------------------------------------------------
 
 _PROFILE_FIELDS = {
@@ -3205,7 +3209,7 @@ def _profile_summary_csv(root: Path, session_number: int) -> Path:
 
 
 def test_remote_processing_store_record_profile_capture_reaches_rpc_whitelist(tmp_path):
-    """A new ProcessingStore method the
+    """#168, per memory `pi-store-remote-rpc`: a new ProcessingStore method the
     Pi calls must reach both `_RPC_METHODS` and the `RemoteProcessingStore`
     proxy, or the Pi gets a live AttributeError despite green in-process
     tests."""

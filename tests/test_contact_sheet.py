@@ -1,4 +1,4 @@
-"""Tests for visual review contact sheet generation.
+"""Tests for visual review contact sheet generation (issue #20).
 
 Contact sheet tests verify file creation and basic dimensions/existence.
 Pixel-level correctness is verified by manual inspection.
@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import cv2
 import numpy as np
-import pytest
 
 import contact_sheet
 from contact_sheet import _overlay_panel, id_line_text, write_contact_sheet
@@ -57,7 +56,9 @@ def _good_slide(img=None, mask=None) -> PreparedSpecimen:
     )
 
 
-def _decision(verdict: str = "REVIEW", stage: str = "scoring", reason: str = "test") -> ClaimDecision:
+def _decision(
+    verdict: str = "REVIEW", stage: str = "scoring", reason: str = "test"
+) -> ClaimDecision:
     return ClaimDecision(
         claim_id="C001",
         block_path="block.jpg",
@@ -104,6 +105,7 @@ def test_contact_sheet_writes_readable_multi_panel_image(tmp_path):
     # Sheet should be wide enough to show multiple panels side by side
     assert img.shape[1] >= 600, f"sheet width {img.shape[1]} too narrow for panels"
 
+
 def test_overlay_panel_uses_normalized_d4_alignment():
     block_mask = _asymmetric_mask()
     slide_mask = cv2.rotate(block_mask, cv2.ROTATE_90_CLOCKWISE)
@@ -118,7 +120,7 @@ def test_overlay_panel_uses_normalized_d4_alignment():
 
 
 # ---------------------------------------------------------------------------
-# Reuse the scored decision's locked pose instead of re-running
+# #199: reuse the scored decision's locked pose instead of re-running
 # align_masks's full rotation+flip search when a pose is already known.
 # ---------------------------------------------------------------------------
 
@@ -166,10 +168,12 @@ def test_overlay_panel_scored_path_pixel_equivalent():
 
 
 def test_write_contact_sheet_header_includes_slide_id_and_role_label(tmp_path):
-    """Each specimen in a flagged pair is labeled with its unique id (slide
-    capture id) and a role tag (TOP MATCH / CLAIMED) so the operator can tell
-    the two sheets for a disagreement apart. The params are optional;
-    omitting them keeps the unlabeled header height."""
+    """#151: each specimen in a flagged pair must be labeled with its unique
+    id (slide capture id) and a role tag (TOP MATCH / CLAIMED) so the
+    operator can tell the two sheets for a disagreement apart. The new
+    params are optional -- omitting them must reproduce the pre-#151 sheet
+    exactly (same header height), so existing single-pair callers stay
+    byte-identical."""
     baseline_out = tmp_path / "sheet_baseline.png"
     write_contact_sheet(
         block_img=_dark_blob(),
@@ -202,9 +206,10 @@ def test_write_contact_sheet_header_includes_slide_id_and_role_label(tmp_path):
 
 
 def test_id_line_text_includes_block_id_via_role_label():
-    """The caller folds the block id into role_label (e.g. "TOP MATCH
-    51151378"); the rendered header text must carry it through, not just
-    the filename."""
+    """#151 AC3: each specimen must be labeled with its unique id. The
+    caller (session_workflow._score_work_order) folds the block id into
+    role_label (e.g. "TOP MATCH 51151378"); this pins that the rendered
+    header text actually carries it through, not just the filename."""
     text = id_line_text("capture_9", "TOP MATCH 51151378")
     assert "51151378" in text
     assert "capture_9" in text

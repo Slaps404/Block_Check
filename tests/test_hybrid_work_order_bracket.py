@@ -1,4 +1,4 @@
-"""Hybrid's work-order bracket, and the
+"""TDD coverage for #269: Hybrid gets a real work-order bracket, and the
 comparison-scope isolation invariant that is the actual product requirement
 behind it -- "a slide captured under work order A is ranked/scored/verdicted
 against ONLY work order A's blocks."
@@ -8,17 +8,19 @@ assertion:
 
 1. THE ISOLATION TEST: two work orders in one Hybrid session, with
    deliberately confusable (identical-fingerprint) blocks in the second work
-   order, never leak into the first work order's frozen pool (the
-   scoring-input structure the per-slide queue builds on).
+   order, never leak into the first work order's frozen pool -- the only
+   "candidate set"/scoring-input structure that exists at this slice
+   (#251/#252 build the actual per-slide queue/reranking on top of it).
 2. Two work orders in one session freeze two fully independent pools with
    zero shared state -- proven at the SQL level too (two `hybrid_pools`
-   rows in the same session).
+   rows in the same session, impossible under the pre-#269 schema).
 3. A Hybrid work order that fails to freeze (fewer than two usable blocks)
    never runs the full N-by-N scoring path, on the live `finish_work_order`
    path OR after a simulated processing-computer restart.
 
 Drives everything through `ProcessingStore` with synthetic captures, no
-camera, no real segmentation.
+camera, no real segmentation -- mirrors `tests/test_hybrid_pool_freeze.py`'s
+testing decision.
 """
 from __future__ import annotations
 
@@ -67,7 +69,7 @@ def _make_store(tmp_path: Path, **kwargs) -> ProcessingStore:
 def test_isolation_second_work_orders_confusable_blocks_never_appear_in_first_scoring(
     tmp_path,
 ):
-    """Headline requirement. Work order A freezes a pool and captures a
+    """#269 headline requirement. Work order A freezes a pool and captures a
     slide claiming one of its own blocks. Work order B, in the SAME session,
     then captures blocks with IDENTICAL fingerprint values to A's (distinct
     block_ids only) and freezes its own pool. Asserts, at every level a
@@ -127,9 +129,11 @@ def test_isolation_second_work_orders_confusable_blocks_never_appear_in_first_sc
             np.array([1.0, 2.0, 3.0]),
         )
 
-    # (3) SQL level: hybrid_pools holds TWO rows in the SAME session, one
-    # per work_order_id (a session-keyed schema would instead raise
-    # sqlite3.IntegrityError or silently hand back work order A's pool).
+    # (3) SQL level: hybrid_pools now holds TWO rows in the SAME session,
+    # one per work_order_id -- structurally impossible under the pre-#269
+    # session_number-PRIMARY-KEY schema (a second INSERT would have either
+    # raised sqlite3.IntegrityError or been silently told "already frozen"
+    # and handed back work order A's pool).
     with store._connect() as db:
         rows = db.execute(
             "SELECT work_order_id FROM hybrid_pools WHERE session_number=? "
@@ -204,8 +208,8 @@ def test_two_work_orders_in_one_session_freeze_independent_pools_no_cross_contam
 def test_hybrid_work_order_that_failed_to_freeze_never_runs_nxn_on_finish_or_restart(
     tmp_path,
 ):
-    """The case an "infer from hybrid_pools existence" approach gets
-    wrong: fewer than 2 usable blocks means
+    """The exact case the "infer from hybrid_pools existence" approach gets
+    wrong (see the issue's design-gap note): fewer than 2 usable blocks means
     NO hybrid_pools row is ever written. finish_work_order must still never
     submit N-by-N scoring, and a fresh ProcessingStore pointed at the same
     root (simulated restart) must not resume/submit it either."""

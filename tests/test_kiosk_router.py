@@ -1,4 +1,4 @@
-"""The event-driven screen->state router.
+"""The event-driven screen->state router (#122 / 119b).
 
 `select_screen(state)` is the single tested source of truth for WHICH screen is
 active. It is a pure function of a state snapshot (workflow signals + the client's
@@ -48,7 +48,7 @@ _ROUTES = [
     ("boot_empty_session", dict(engaged=False, captured=0), "01"),
     ("boot_missing_captured_is_zero", dict(engaged=False), "01"),
     ("boot_unfinished_resumes", dict(engaged=False, captured=1), "02"),
-    # Captured counts verdicted pairs only; captured blocks still resume.
+    # #188: captured counts verdicted pairs only; captured blocks still resume.
     ("boot_blocks_captured_none_scored",
      dict(engaged=False, captured=0, blocks_captured=65), "02"),
     ("boot_finalized_starts_fresh", dict(engaged=False, phase="finalized"), "01"),
@@ -106,19 +106,19 @@ _ROUTES = [
     ("degraded_blocks", dict(capture_state=None, capture_mode=None), "06"),
     ("degraded_slides",
      dict(capture_state=None, capture_mode=None, phase="slides"), "12"),
-    # -- results table: guard + results-ready data, either alone no-ops --
+    # -- results table (#150): guard + results-ready data, either alone no-ops --
     ("results_guard_with_data",
      dict(view_results_guard=True, results_ready_work_orders=(7,)), "results_table"),
     ("results_guard_without_data",
      dict(view_results_guard=True, results_ready_work_orders=()), "06"),
     ("results_data_without_guard",
      dict(view_results_guard=False, results_ready_work_orders=(7,)), "06"),
-    # Hybrid rows are available after FINISH WORK ORDER even while scoring.
+    # #252: Hybrid rows are available after FINISH WORK ORDER even while scoring.
     ("finished_hybrid_order_escapes_to_results",
      dict(mode="hybrid", work_order_open=False, has_work_orders=True,
           engaged=False, phase="slides", view_results_guard=True,
           results_ready_work_orders=(7,)), "results_table"),
-    # -- attention correction flow: same guard+data shape --
+    # -- #256 attention correction flow: same guard+data shape --
     ("recapture_guard_with_attention",
      dict(recapture_guard=True, attention={"capture_id": "cap-1"}), "hybrid_attention"),
     ("recapture_guard_without_attention",
@@ -136,7 +136,7 @@ def test_select_screen_routes(overrides, expected):
     assert select_screen(_state(**overrides)) == expected
 
 
-# -- work-order bracket modes (Open Retrieval, Hybrid) ---------------------
+# -- work-order bracket modes (#155 Open Retrieval, #269 Hybrid reuse) ------
 # Open Retrieval gates on the open_retrieval flag; Hybrid/Hybrid Shadow gate
 # on the `mode` string relay.py publishes (open_retrieval stays False there).
 
@@ -169,7 +169,7 @@ def test_bracket_closed_after_a_work_order_shows_between_orders_and_results_gate
     closed = _wo(bracket, work_order_open=False, engaged=False,
                  has_work_orders=True, captured=0)
     assert select_screen(closed) == "between_orders"
-    # The results gate (guard + ready data) still escapes.
+    # #155 gap fix: the results gate (guard + ready data) still escapes.
     assert select_screen(dict(
         closed, view_results_guard=True, results_ready_work_orders=(7,),
     )) == "results_table"
@@ -194,7 +194,7 @@ def test_bracket_open_routes_idle_to_work_order_screens(bracket):
 
 @bracket_modes
 def test_bracket_open_reaches_calibrating_while_disengaged(bracket):
-    # An open work order counts as engaged even with the client latch
+    # #159: an open work order counts as engaged even with the client latch
     # off, so AWAITING_BASELINE routes to Calibrating, not the boot chooser.
     assert select_screen(_wo(
         bracket, work_order_open=True, engaged=False,
@@ -220,7 +220,7 @@ def test_effective_engaged_derivation(bracket):
 @bracket_modes
 @pytest.mark.parametrize("verdict_kind", ("claim_pass", "claim_review"))
 def test_bracket_open_defers_completed_verdict_to_results(bracket, verdict_kind):
-    """Fast background scoring must not show PASS/REVIEW during capture."""
+    """#252: fast background scoring must not show PASS/REVIEW during capture."""
     assert select_screen(
         _wo(bracket, work_order_open=True, capture_state="SETTLING")
     ) == "hold_still"
@@ -258,7 +258,7 @@ def test_bracket_slide_capture_never_falls_back_to_preview_on_stale_closed_brack
 
 @bracket_modes
 def test_bracket_open_slide_capture_escapes_to_results_and_go_back_resumes(bracket):
-    """Results is reachable from an OPEN slide-capture work order, and
+    """#257: Results is reachable from an OPEN slide-capture work order, and
     clearing the guard (Go Back) re-derives the SAME open slide-capture
     screen rather than closing slide intake."""
     common = dict(work_order_open=True, results_ready_work_orders=(7,), **_SLIDE_IDLE)
@@ -269,7 +269,7 @@ def test_bracket_open_slide_capture_escapes_to_results_and_go_back_resumes(brack
 
 
 def test_select_screen_never_mutates_the_state_it_is_given():
-    """The screen router remains a pure
+    """#257 acceptance criterion: the screen router remains a pure
     projection with no side effects on the mapping it reads."""
     state = _wo(
         "hybrid", work_order_open=True, view_results_guard=True,

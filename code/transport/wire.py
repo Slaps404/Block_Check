@@ -1,10 +1,10 @@
-"""Generic dataclass<->JSON wire codec shared by the server and the Pi proxy.
+"""Generic dataclass<->JSON wire codec shared by the server (#114) and the Pi proxy (#115).
 
 This module is a pure stdlib leaf: it imports ONLY ``dataclasses``, ``datetime``,
 ``pathlib``, ``typing``, ``json``, and ``types``. It MUST NOT import
-``session_workflow``, ``slide_qr``, ``pipeline``, ``cv2``, or ``numpy``: those
-pull the heavy CV stack, and ``session_workflow`` importing this module back
-would create an import cycle. The codec is therefore fully generic: ``encode``
+``session.workflow``, ``slide.qr``, ``session.pipeline``, ``cv2``, or ``numpy``.
+Those pull the heavy CV stack, and ``session`` modules import this one, so
+importing them back would create an import cycle. The codec is therefore fully generic: ``encode``
 walks ``dataclasses.fields()`` without naming any concrete class, and
 ``decode`` receives its target class as an argument.
 
@@ -23,7 +23,7 @@ POLICY (both sides must honor this):
    assumed to be UTC.
 3. ``Path`` is an opaque handle (often meaningful only on the Pi side, not the
    server). It is encoded as a plain string and never resolved.
-4. Tuples always decode back to tuples, never lists; frozen dataclasses rely
+4. Tuples always decode back to tuples, never lists — frozen dataclasses rely
    on ``==`` and a list in place of a tuple field would break equality.
 5. Version skew fails loud: an unknown wire type name in ``loads`` raises
    ``ValueError`` rather than silently returning something wrong.
@@ -118,7 +118,7 @@ def decode(cls: type, data: dict) -> Any:
     Driven by ``typing.get_type_hints(cls)`` so PEP563 string annotations
     (every source module uses ``from __future__ import annotations``) resolve
     to real types. Keys absent from ``data`` are omitted from the kwargs so
-    dataclass defaults apply, which makes decode forward-compatible
+    dataclass defaults apply — this is what makes decode forward-compatible
     with a server that later adds an optional field.
     """
     hints = get_type_hints(cls)

@@ -1,13 +1,14 @@
-"""Hybrid ERROR retry, recapture supersession, and scheduling/idempotency
-for both.
+"""TDD coverage for #256: Hybrid ERROR retry, recapture supersession, and
+scheduling/idempotency for both.
 
-Synthetic harness (fixed-mask block/slide preprocessors, an
-identical-fingerprint builder, a trivial score_cache_builder) -- no camera,
-no network, no real timing (Event-based blocking stands in for "the job is
-genuinely still running").
+Reuses tests/test_hybrid_slide_queue.py's synthetic harness (fixed-mask
+block/slide preprocessors, an identical-fingerprint builder, a trivial
+score_cache_builder) -- no camera, no network, no real timing (Event-based
+blocking stands in for "the job is genuinely still running", exactly as the
+issue's own testing decision prescribes).
 
-A prior ERROR row is simulated with
-`store._set_slide_job_state(capture_id, "error")`
+A prior ERROR row is simulated the same way tests/test_hybrid_restart_
+recovery.py already does -- `store._set_slide_job_state(capture_id, "error")`
 -- rather than requiring a real, unreproducible scoring failure, except
 where a genuine failure is the point of the test (the retry-fails-again
 case below uses a real, deterministic preprocessing failure).
@@ -51,7 +52,8 @@ def test_retry_reruns_from_durable_capture_without_a_new_capture_row(tmp_path):
     session_number, work_order_id = _freeze_hybrid_session(
         store, "hybrid", ("11111111", "22222222"),
     )
-    # `start_job=False` + a direct job_state write: a genuine Hybrid Processing
+    # `start_job=False` + a direct job_state write (mirrors test_hybrid_
+    # restart_recovery.py's own precedent): a genuine Hybrid Processing
     # Error never reaches `_finalize_claim`, so the block's `sets.verdict`
     # is durably NULL when it lands as ERROR -- forcing job_state='error'
     # AFTER a real completed run would leave a verdict already written,
@@ -328,14 +330,14 @@ def test_recapture_does_not_interrupt_the_currently_active_job(tmp_path):
     )
     new_row = store.get_slide_capture(session_number, outcome.new_capture_id)
     assert new_row["job_state"] == "complete"
-    # Durable scheduling column: a recapture always sorts ahead of
+    # #255's durable scheduling column: a recapture always sorts ahead of
     # the ordinary FIFO queue.
     assert new_row["priority"] == 0
 
 
 # ---------------------------------------------------------------------------
 # 6. A late result from the superseded job must not overwrite the active
-#    result (proves the stale-write CAS covers the supersession path).
+#    result (proves #255's CAS covers this new supersession path).
 # ---------------------------------------------------------------------------
 
 
@@ -390,14 +392,15 @@ def test_late_result_from_a_recapture_superseded_job_does_not_overwrite_active_r
 
 
 # ---------------------------------------------------------------------------
-# 7. Regression: a recapture landing while the superseded job is still
-#    inside `_prepare_slide_for_artifacts` (the 'preparing' window, BEFORE
-#    the 'scoring' write) must not let that stale job resurrect itself and
-#    win `sets.verdict`; the recapture's own job (B) must still reach a real
-#    verdict and `job_state='complete'`. Test 6 above blocks inside
-#    `score_cache_builder`, which runs AFTER the 'scoring' write and cannot
-#    reach the 'preparing' window the entry-transition CAS guards. This test
-#    blocks one step earlier, inside the slide preprocessor `_prepare_slide_for_artifacts`
+# 7. BLOCKER regression: a recapture landing while the superseded job is
+#    still inside `_prepare_slide_for_artifacts` (the 'preparing' window,
+#    BEFORE the 'scoring' write) must not let that stale job resurrect
+#    itself and win `sets.verdict`; the recapture's own job (B) must still
+#    reach a real verdict and `job_state='complete'`. The existing test
+#    above (#6) blocks inside `score_cache_builder`, which runs AFTER the
+#    'scoring' write -- structurally unable to reach the 'preparing' window
+#    the entry-transition CAS bug lives in. This test blocks one step
+#    earlier, inside the slide preprocessor `_prepare_slide_for_artifacts`
 #    itself calls, so the recapture lands while the row is still
 #    'preparing'.
 # ---------------------------------------------------------------------------
@@ -425,8 +428,8 @@ def test_recapture_during_preparing_window_does_not_resurrect_stale_job(tmp_path
         duration_ms=5.0,
     )
     assert entered.wait(timeout=5), "job A never reached the preparing window"
-    # Confirm this test really lands in the 'preparing' window, not
-    # 'scoring' (which test 6 above covers).
+    # Confirm this test really lands in the 'preparing' window the bug
+    # lives in, not 'scoring' (which #6 above already covers).
     assert store.get_slide_capture(session_number, old_capture_id)["job_state"] == "preparing"
 
     outcome = store.recapture_hybrid_slide(
@@ -443,9 +446,10 @@ def test_recapture_during_preparing_window_does_not_resurrect_stale_job(tmp_path
         == "superseded"
     )
 
-    # Release the stale job A: its entry CAS into 'scoring' must fail
-    # against the now-superseded row, so it abandons without writing
-    # anything (otherwise it would resurrect its row and win `sets.verdict`).
+    # Release the stale job A: with the bug, it resurrects its own row from
+    # 'superseded' back to 'scoring' and goes on to win `sets.verdict`. With
+    # the fix, its entry CAS into 'scoring' fails against the now-superseded
+    # row, and it abandons without writing anything.
     release.set()
     store.wait_for_jobs()
 
@@ -464,7 +468,7 @@ def test_recapture_during_preparing_window_does_not_resurrect_stale_job(tmp_path
 
 
 # ---------------------------------------------------------------------------
-# 8. A superseded row must never leak into `list_hybrid_results`,
+# 8. HIGH fix: a superseded row must never leak into `list_hybrid_results`,
 #    and the string "superseded" must never appear in any returned value.
 # ---------------------------------------------------------------------------
 
@@ -483,8 +487,8 @@ def test_superseded_row_does_not_leak_into_list_hybrid_results(tmp_path):
     assert store.get_slide_capture(session_number, old_capture_id)["job_state"] == "complete"
 
     # `recapture_hybrid_slide` deliberately permits superseding an
-    # already-`complete` row (see its own docstring) -- the scenario that
-    # could leave two rows for the same block.
+    # already-`complete` row (see its own docstring) -- exactly the
+    # scenario that used to leave two rows for the same block.
     outcome = store.recapture_hybrid_slide(
         session_number, old_capture_id,
         _write_slide_png(tmp_path / "slide_new.png", value=90),
@@ -512,7 +516,7 @@ def test_superseded_row_does_not_leak_into_list_hybrid_results(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Control A: the entry CAS must not disturb the ordinary, un-superseded path --
+# Control A: the CAS fix must not disturb the ordinary, un-superseded path --
 # a normal job still transitions 'preparing' -> 'scoring' -> 'complete' and
 # writes its verdict.
 # ---------------------------------------------------------------------------

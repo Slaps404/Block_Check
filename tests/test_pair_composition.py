@@ -64,7 +64,7 @@ def test_compose_prepared_pair_does_not_score_preparation_failures():
 
 
 # ---------------------------------------------------------------------------
-# The routed scorer is the compose_pair / compose_prepared_pair
+# Issue #72: the routed scorer is the compose_pair / compose_prepared_pair
 # default ScoreFn.
 # ---------------------------------------------------------------------------
 

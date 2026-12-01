@@ -1,4 +1,4 @@
-"""Run the SessionWorkflow on the Raspberry Pi against a remote store.
+"""Run the SessionWorkflow on the Raspberry Pi against a remote store (#116).
 
 Per ADR 0002, `SessionWorkflow` runs on the Pi (it is camera-coupled); the
 processing computer's `ProcessingStore` is reached as a `RemoteProcessingStore`
@@ -23,10 +23,11 @@ on the processing computer):
 
 At the prompt, type a command name (see the printed cheat-sheet); `help` or
 `?` reprints it. Exit with Ctrl+C, Ctrl+D / Ctrl+Z+Enter (EOF), or by
-closing the SSH window; all of those release the camera via ``runtime.close()``.
+closing the SSH window — all of those release the camera via ``runtime.close()``.
 
 Pi-only camera imports are delayed until `main`, so this module remains
-importable in off-hardware tests.
+importable in off-hardware tests. Physical two-machine/cable-pull QA remains
+ready-for-human.
 """
 from __future__ import annotations
 
@@ -83,7 +84,11 @@ from capture_session import (  # noqa: E402
 )
 from capture_storage import CaptureStore  # noqa: E402
 from focus import center_roi_sharpness  # noqa: E402
-from deskew import DeskewConfigError, deskew_png, load_deskew_config  # noqa: E402
+from white_balance import is_neutral, next_gains, roi_box, roi_mean_bgr  # noqa: E402
+from deskew import DeskewConfigError, deskew_png  # noqa: E402
+from checkerboard_deskew import (  # noqa: E402
+    calibration_paths, resolve_calibration, save_checkerboard,
+)
 from camera_calibration import CameraCalibrationError  # noqa: E402
 from illumination import Illumination  # noqa: E402
 
@@ -92,6 +97,7 @@ from kiosk.server import KioskServer  # noqa: E402
 from transport.remote import RemoteProcessingStore, StoreError, TransportError  # noqa: E402
 from session.console import (  # noqa: E402
     COMMAND_HELP,
+    UsageError,
     command_cheat_sheet,
     dispatch,
     render_events,
@@ -126,7 +132,7 @@ from session.workflow import (  # noqa: E402
 from slide.qr import scanner_identity  # noqa: E402
 
 _DEFAULT_PI_LOCAL_DIR = Path.home() / "lji_pi_session"
-# Pi-LOCAL path for the versioned Hybrid integration handoff, same
+# #249: Pi-LOCAL path for the #242 versioned Hybrid integration handoff, same
 # "Pi-local durability" family as --calibration-path/--outbox-root. Only read
 # (and only required to exist/validate) when the resolved SessionMode is
 # HYBRID or HYBRID_SHADOW; NORMAL/OPEN_RETRIEVAL never touch this path.
@@ -142,10 +148,11 @@ _CAMERA_CHANGE_STATES = (
     CaptureState.CALIBRATION_FAILED,
 )
 _DRAIN_POLL_INTERVAL_SECONDS = 1.0
+_CAMERA_RETRY_INTERVAL_SECONDS = 1.0
 # ~8 Hz live sharpness readout for the `focus` command.
 FOCUS_SAMPLE_INTERVAL_S = 0.125
-# Startup console label per resolved SessionMode; SessionMode.NORMAL
-# is intentionally absent: the .get(..., "normal verification") default
+# #247: startup console label per resolved SessionMode; SessionMode.NORMAL
+# is intentionally absent -- the .get(..., "normal verification") default
 # below is the single source for that label.
 _MODE_LABELS: Mapping[SessionMode, str] = {
     SessionMode.OPEN_RETRIEVAL: "Open Retrieval",
@@ -241,7 +248,7 @@ def _close_runtime_and_kiosk(
 
 @dataclass(frozen=True)
 class SlideConsumption:
-    """Wraps one slide-mode `capture_slide` result with its per-stage
+    """#171: wraps one slide-mode `capture_slide` result with its per-stage
     decode/outbox/send durations (`SessionWorkflow.last_slide_stage_timings`)
     so `CaptureController` can forward the split without disturbing existing
     `.success`/`.block_id`/`.engine` readers -- unknown attributes fall
@@ -313,15 +320,18 @@ class PiCaptureRuntime:
             self.camera.led_only_blocks = True
         self.review_captures = review_captures
         self.allow_occupied_baseline = allow_occupied_baseline
-        # open_retrieval/hybrid/hybrid_shadow are independent launch
+        # #247: open_retrieval/hybrid/hybrid_shadow are independent launch
         # booleans (one per CLI flag), resolved ONCE here into a single
-        # explicit `self.session_mode`. Not to be confused with `self.mode`,
-        # the CaptureMode block/slide axis set by `_build_controller`.
-        # `self.open_retrieval` is a derived projection kept for gating call
-        # sites and the kiosk relay's getattr read. Hybrid/Hybrid Shadow use
-        # the same capture flow as normal verification; their one
-        # Finish-Blocks difference is that `poll_drain` freezes the Hybrid
-        # Candidate Pool instead of calling `try_enter_slides`.
+        # explicit `self.session_mode` (named to avoid colliding with the
+        # pre-existing `self.mode`, which is this runtime's CaptureMode
+        # block/slide field -- a completely different axis, set below by
+        # `_build_controller`). `self.open_retrieval` remains a derived
+        # compatibility projection off that one session mode -- every
+        # existing internal gating call site (start_work_order, the
+        # slide-benchmark methods, etc.) and the kiosk relay's getattr read
+        # keep working unchanged. At Finish Blocks, Hybrid/Hybrid Shadow
+        # `poll_drain` freezes the Hybrid Candidate Pool instead of calling
+        # `try_enter_slides` (see `SessionWorkflow.poll_drain`).
         self.session_mode = resolve_session_mode(
             open_retrieval=open_retrieval,
             hybrid=hybrid,
@@ -332,7 +342,7 @@ class PiCaptureRuntime:
         self.illumination = illumination
         self.triple_capture = triple_capture
         self.skip_removal_wait = skip_removal_wait
-        # Pi-local-first durability: the motion curve and settling
+        # Pi-local-first durability (#172): the motion curve and settling
         # observer only exist under --profile, and live under the same
         # Pi-local capture_root as PiOutbox/FramingCalibrationStore -- never
         # synced until end_session explicitly uploads it.
@@ -400,10 +410,12 @@ class PiCaptureRuntime:
     def _seed_work_order_open(self) -> bool:
         """Read the open bracket, blocking startup if the receiver lacks it.
 
-        Gated on session_mode, not `self.open_retrieval`: Hybrid and Hybrid
-        Shadow reuse the same work-order bracket, so a restart mid-Hybrid
-        session with a bracket open must resume into it rather than show
-        first_work_order."""
+        #269: gated on session_mode, not `self.open_retrieval` -- Hybrid and
+        Hybrid Shadow reuse the same real work-order bracket (`open_retrieval`
+        itself stays narrowly OPEN_RETRIEVAL-only; see the comment on that
+        assignment above). Otherwise a restart mid-Hybrid-session with
+        a bracket already open would seed False and the kiosk would show
+        first_work_order instead of resuming into the open bracket."""
         if self.session_mode is SessionMode.NORMAL:
             return False
         try:
@@ -425,10 +437,10 @@ class PiCaptureRuntime:
         without that proof, startup blocks until the receiver restarts. Other
         store errors remain fatal.
 
-        Gated on session_mode (like `_seed_work_order_open` and the
-        `start_work_order`/`finish_work_order` gates), not
-        `self.open_retrieval`: Hybrid/Hybrid Shadow share the same durable
-        work-order history as Open Retrieval.
+        #269: gated on session_mode (matching `_seed_work_order_open` above
+        and the existing `start_work_order`/`finish_work_order` gates at
+        ~:909/:939), not `self.open_retrieval` -- Hybrid/Hybrid Shadow share
+        the same durable work-order history as Open Retrieval.
         """
         if self.session_mode is SessionMode.NORMAL:
             return False
@@ -596,7 +608,7 @@ class PiCaptureRuntime:
             start = time.perf_counter()
             result = original_capture(captured_at)
             # Outer elapsed_ms is the wrap total; stage keys come from controller
-            # metadata.
+            # metadata (Decision #4).
             elapsed_ms = int((time.perf_counter() - start) * 1000)
             if result is not None:
                 stage_fields = {
@@ -746,13 +758,13 @@ class PiCaptureRuntime:
         if self._action_logger is not None and not result.success:
             elapsed_ms = int((time.perf_counter() - start) * 1000)
             # reason includes label-rectangle vs QR-readable debug note
-            # from decode_slide_identity (see slide_qr._with_label_debug).
+            # from decode_slide_identity (see slide.qr._with_label_debug).
             self._action_logger.log(
                 "decode_failed",
                 elapsed_ms=elapsed_ms,
                 reason=result.reason,
             )
-        # Carry decode/outbox/send sub-durations alongside the
+        # #171: carry decode/outbox/send sub-durations alongside the
         # SlideQRResult so CaptureController can forward them into
         # consumer_decode_ms/consumer_outbox_ms/consumer_send_ms without
         # disturbing existing .success/.block_id/.engine readers.
@@ -838,13 +850,17 @@ class PiCaptureRuntime:
                 )
 
     def _print_hybrid_profile(self) -> None:
-        """Print the Hybrid backend queue/per-slide timings to the console.
-
-        Same output the touchscreen renders (``session.profile_report.
-        format_profile_console``), fetched from ``SessionWorkflow.
-        hybrid_profile_status`` right after a slide capture reaches the
-        outbox. Gated only on ``self.profile`` and Hybrid/Hybrid Shadow mode;
-        NORMAL/OPEN_RETRIEVAL ``--profile`` output is unaffected.
+        """#258: print the SAME Hybrid queue/per-slide timings the
+        touchscreen renders (``session.profile_report.format_profile_
+        console``), right after a slide capture reaches the outbox --
+        following the existing ``if self.profile:`` capture-stage-block
+        shape in ``_attach_capture_logging`` above, but for the BACKEND
+        worker queue this method fetches from ``SessionWorkflow.
+        hybrid_profile_status`` rather than this Pi's own capture-stage
+        timings. Independent of any debug flag: gated ONLY on
+        ``self.profile`` (never on the visual-debug surface) and on Hybrid/
+        Hybrid Shadow mode, so NORMAL/OPEN_RETRIEVAL ``--profile`` behavior
+        (the existing capture-stage block) is entirely untouched.
 
         ``hybrid_profile_status`` already degrades internally on a raising
         store, but this runs on the same automatic-capture path
@@ -876,7 +892,12 @@ class PiCaptureRuntime:
         next_drain_poll = time.monotonic()
         try:
             while not self._stop.is_set():
-                frame = self.camera.preview_frame()
+                try:
+                    frame = self.camera.preview_frame()
+                except Exception as exc:
+                    if not self._reconnect_camera(exc):
+                        break
+                    continue
                 self.process_frame(
                     frame,
                     now=time.monotonic(),
@@ -896,6 +917,33 @@ class PiCaptureRuntime:
             if self.led_only_blocks and self.illumination:
                 self.illumination.led_off()
 
+    def _reconnect_camera(self, error: Exception) -> bool:
+        """Retry preview hardware failures until recovery or shutdown."""
+        restart = getattr(self.camera, "restart_preview", None)
+        if not callable(restart):
+            raise error
+        self.last_error = error
+        if self._action_logger is not None:
+            self._action_logger.log("camera_disconnected", error=str(error))
+        while not self._stop.is_set():
+            try:
+                with self._lock:
+                    restart()
+                    # Opening the device alone does not prove frames resumed.
+                    self.camera.preview_frame()
+            except Exception as exc:
+                self.last_error = exc
+                if self._action_logger is not None:
+                    self._action_logger.log("camera_restart_failed", error=str(exc))
+                if self._stop.wait(_CAMERA_RETRY_INTERVAL_SECONDS):
+                    break
+            else:
+                self.last_error = None
+                if self._action_logger is not None:
+                    self._action_logger.log("camera_restarted")
+                return True
+        return False
+
     def _poll_drain_if_needed(self) -> None:
         """Keep a completed block from stranding the live session in its drain."""
         if not self._draining_blocks:
@@ -905,8 +953,8 @@ class PiCaptureRuntime:
         except (TransportError, StoreError):
             # A dropped processing-computer link (TransportError) must not
             # stop camera capture -- the next background tick resumes the
-            # durable drain check. StoreError is caught for the same reason:
-            # any store-side rejection surfaces over `/rpc`
+            # durable drain check. StoreError is caught for the same reason
+            # (#250 review F6): any store-side rejection surfaces over `/rpc`
             # as HTTP 400 -> StoreError, and this method runs on
             # `_camera_loop`'s background tick, whose own `except Exception`
             # calls `self._stop.set()` -- killing the camera loop entirely
@@ -930,7 +978,7 @@ class PiCaptureRuntime:
                 if active and self._led_flush_frames:
                     self._led_flush_frames -= 1
                     return None
-            # While Results is open, the operator must keep seeing live
+            # #257: while Results is open, the operator must keep seeing live
             # preview (handled above) but no automatic shot may fire behind
             # the table. `self.workflow.capture_paused` is a plain bool set
             # in `SessionWorkflow.__init__` and flipped only by
@@ -998,7 +1046,7 @@ class PiCaptureRuntime:
 
         Block mode registers the scanned 8-digit id immediately (the existing
         `scan_block` path). Slide mode stashes the payload so the next settled
-        capture uses it as the identity and skips camera QR decoding; the
+        capture uses it as the identity and skips camera QR decoding — the
         operator scans, then the slide is captured on settle as usual.
         """
         if self.mode is CaptureMode.SLIDE:
@@ -1287,7 +1335,14 @@ class PiCaptureRuntime:
             self._sync_phase()
             return result
 
-    def snap(self, note: str | None = None, *, open_image: bool | None = None) -> str:
+    def snap(
+        self,
+        note: str | None = None,
+        *,
+        open_image: bool | None = None,
+        meta: dict[str, str] | None = None,
+        light: str = "current",
+    ) -> str:
         """Capture one debug still without changing the light sequence.
 
         Leaves whatever lights are already on alone. If none are on, turns the
@@ -1302,10 +1357,10 @@ class PiCaptureRuntime:
             / ".pending"
             / f"debug-snap-{stamp}-{uuid4().hex[:8]}.png"
         )
-        self._capture_debug_still(pending)
+        meta = self._with_lights(meta, self._capture_debug_still(pending, light=light))
         try:
             saved = self.workflow.transport.debug_snap(
-                pending, label="still", note=note, open_image=open_image
+                pending, label="still", note=note, open_image=open_image, meta=meta
             )
         except Exception as exc:
             kept = str(pending) if pending.exists() else "(missing)"
@@ -1319,47 +1374,215 @@ class PiCaptureRuntime:
             )
         return f"Saved: {saved}"
 
-    def _capture_debug_still(self, pending: Path) -> None:
-        """One still under current lights, LED on if none are lit."""
+    def white_balance(self, x=0.5, y=0.5, roi_fraction=0.2, max_steps=8) -> str:
+        """Find ColourGains that make a white target read neutral.
+
+        Put a white cassette (or grey card) under the lights you capture
+        with. `x`/`y` locate it as fractions of the frame (0.5 0.5 = centre);
+        the saved still shows the measured box in green. Starts from the
+        current role's gains and takes one still per step.
+        Does not change the session's settings.
+        """
+        import cv2
+
+        self._log_verb("white_balance")
+        center = (float(x), float(y))
+        roi_fraction, max_steps = float(roi_fraction), int(max_steps)
+        settings = self.controller.settings
+        gains = tuple(settings.colour_gains)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        pending = self.capture_root / ".pending" / f"debug-snap-{stamp}-{uuid4().hex[:8]}.png"
+        lines = [f"start colour_gains=({gains[0]:.3f}, {gains[1]:.3f})"]
+        try:
+            for step in range(1, max_steps + 1):
+                self._capture_debug_still(
+                    pending, settings=replace(settings, colour_gains=gains)
+                )
+                image = cv2.imread(str(pending))
+                try:
+                    bgr = roi_mean_bgr(image, roi_fraction, center)
+                except ValueError as exc:
+                    saved = self._upload_wb_still(pending, image, roi_fraction, center)
+                    raise RuntimeError(
+                        "\n".join([*lines, f"white_balance: {exc}", f"Saved: {saved}"])
+                    ) from exc
+                lines.append(
+                    f"step {step}: gains ({gains[0]:.3f}, {gains[1]:.3f}) "
+                    f"B/G {bgr[0] / bgr[1]:.3f} R/G {bgr[2] / bgr[1]:.3f}"
+                )
+                if is_neutral(bgr):
+                    lines.append(f"neutral: colour_gains=({gains[0]:.3f}, {gains[1]:.3f})")
+                    break
+                gains = next_gains(gains, bgr)
+            else:
+                lines.append(
+                    f"not neutral after {max_steps} steps; last "
+                    f"colour_gains=({gains[0]:.3f}, {gains[1]:.3f})"
+                )
+            saved = self._upload_wb_still(pending, image, roi_fraction, center)
+        finally:
+            pending.unlink(missing_ok=True)
+        if self._action_logger is not None:
+            self._action_logger.log(
+                "white_balance_done", colour_gains=list(gains), still_path=saved
+            )
+        lines.append(f"Saved: {saved}")
+        return "\n".join(lines)
+
+    def _upload_wb_still(self, pending, image, roi_fraction, center) -> str:
+        """Upload the last white-balance still with the measured box drawn."""
+        import cv2
+
+        top, left, roi_h, roi_w = roi_box(image.shape, roi_fraction, center)
+        cv2.rectangle(image, (left, top), (left + roi_w, top + roi_h), (0, 255, 0), 8)
+        cv2.imwrite(str(pending), image)
+        return self.workflow.transport.debug_snap(pending, label="wb")
+
+    @staticmethod
+    def _with_lights(meta, lights: str):
+        """Add the lit outputs to snap-manifest meta (None stays None)."""
+        return None if meta is None else {**meta, "lights_on": lights}
+
+    def _capture_debug_still(
+        self, pending: Path, *, light: str = "current", settings=None
+    ) -> str:
+        """One still under current lights, LED on if none are lit.
+
+        Returns the lit outputs, e.g. ``led`` or ``led+neutral``.
+        """
+        lights = ""
+        if light not in {"current", "led", "backlight", "neutral"}:
+            raise ValueError(f"Unknown snap light: {light}")
+        if light != "current" and self.illumination is None:
+            raise RuntimeError("Light control is unavailable")
         pending.parent.mkdir(parents=True, exist_ok=True)
         with self._lock:
+            previous = None
             try:
+                if light != "current":
+                    if light == "neutral" and not self.illumination.neutral_oblique_available:
+                        raise RuntimeError("Neutral light is unavailable")
+                    if light == "backlight" and not self.illumination.backlight_available:
+                        raise RuntimeError("Backlight is unavailable")
+                    previous = self.illumination.status()
+                    self.illumination.led_off()
+                    if self.illumination.neutral_oblique_available:
+                        self.illumination.neutral_off()
+                    if light == "led":
+                        self.illumination.led_on()
+                    elif light == "backlight":
+                        self.illumination.backlight_on()
+                    else:
+                        if self.illumination.backlight_available:
+                            self.illumination.backlight_off()
+                        self.illumination.neutral_on()
+                    self._sync_preview_exposure_to_lights()
                 if self.illumination is not None:
                     status = self.illumination.status()
                     # Preview backlight stays lit for motion detection, so it
                     # does not count as an intentional still light. Default to
                     # coax LED unless the LED or neutral light is already on.
                     if (
-                        not status.logical_output
+                        light == "current"
+                        and not status.logical_output
                         and not status.neutral_oblique_logical_output
                     ):
                         self.illumination.led_on()
+                    status = self.illumination.status()
+                    lights = "+".join(
+                        name
+                        for name, lit in (
+                            ("led", status.logical_output),
+                            ("neutral", status.neutral_oblique_logical_output),
+                            ("backlight", bool(status.backlight_brightness)),
+                        )
+                        if lit
+                    )
                 self.camera.capture_still(
                     pending,
-                    settings=self.controller.settings,
+                    settings=settings or self.controller.settings,
                     size=self.controller.configuration.still_dimensions,
                 )
             finally:
-                self.camera.resume_preview()
+                try:
+                    if previous is not None:
+                        self.illumination.led_off()
+                        if self.illumination.neutral_oblique_available:
+                            self.illumination.neutral_off()
+                        if self.illumination.backlight_available:
+                            if previous.backlight_brightness:
+                                self.illumination.backlight_on()
+                            else:
+                                self.illumination.backlight_off()
+                        if previous.mode == "auto":
+                            self.illumination.led_auto_on()
+                        elif previous.mode == "auto_off":
+                            self.illumination.led_auto_off()
+                        if previous.logical_output:
+                            self.illumination.led_on()
+                        if previous.neutral_oblique_logical_output:
+                            self.illumination.neutral_on()
+                        self._sync_preview_exposure_to_lights()
+                finally:
+                    self.camera.resume_preview()
+        return lights
+
+    def checkerboard(self, camera_angle: str, *, light: str = "current") -> str:
+        """Save a 4 mm board locally and on the PC, then fit its angle cache."""
+        board, _ = calibration_paths(self.deskew_config_path, camera_angle)
+        self._log_verb("checkerboard")
+        pending = self.capture_root / ".pending" / f"debug-snap-board-{uuid4().hex}.png"
+        meta = self._with_lights(
+            {"camera_angle": camera_angle}, self._capture_debug_still(pending, light=light)
+        )
+        try:
+            saved = self.workflow.transport.debug_snap(
+                pending, label="checkerboard", open_image=False, meta=meta
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"Checkerboard upload failed; Pi file kept at {pending}"
+            ) from exc
+        try:
+            with self._lock:
+                config = save_checkerboard(pending, self.deskew_config_path, camera_angle)
+        except DeskewConfigError as exc:
+            raise DeskewConfigError(f"{exc} Checkerboard photo saved: {saved}") from exc
+        finally:
+            pending.unlink(missing_ok=True)
+        return (
+            f"Checkerboard saved for camera angle {board.parent.name}: {saved}. "
+            f"{config.raw['matched']} corners; "
+            f"fit p95 {config.raw['residual_mm']['p95']:.3f} mm."
+        )
 
     def deskew(
-        self, note: str | None = None, *, open_image: bool | None = None
+        self,
+        note: str | None = None,
+        *,
+        open_image: bool | None = None,
+        meta: dict[str, str] | None = None,
+        light: str = "current",
     ) -> str:
         """Debug still like `snap`, plus a copy warped by the saved grid fit.
 
-        The config is loaded before capture so a missing fit costs no still.
+        Reuse the camera angle's fit or derive it from its saved checkerboard.
+        The config is resolved before capture so a missing board costs no still.
         The raw still uploads first, so a resolution mismatch still keeps it.
         """
         self._log_verb("deskew")
-        config = load_deskew_config(self.deskew_config_path)
+        with self._lock:
+            config = resolve_calibration(
+                self.deskew_config_path, (meta or {}).get("camera_angle", "")
+            )
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         base = self.capture_root / ".pending" / f"debug-snap-{stamp}-{uuid4().hex[:8]}"
         raw_pending = base.with_name(base.name + "-raw.png")
         warped_pending = base.with_name(base.name + "-deskewed.png")
-        self._capture_debug_still(raw_pending)
+        meta = self._with_lights(meta, self._capture_debug_still(raw_pending, light=light))
         try:
             raw_saved = self.workflow.transport.debug_snap(
-                raw_pending, label="raw", note=note, open_image=open_image
+                raw_pending, label="raw", note=note, open_image=open_image, meta=meta
             )
         except Exception as exc:
             raise RuntimeError(
@@ -1371,7 +1594,11 @@ class PiCaptureRuntime:
             except DeskewConfigError as exc:
                 raise RuntimeError(f"{exc} Raw still saved: {raw_saved}") from exc
             warped_saved = self.workflow.transport.debug_snap(
-                warped_pending, label="deskewed", note=note, open_image=open_image
+                warped_pending,
+                label="deskewed",
+                note=note,
+                open_image=open_image,
+                meta=meta,
             )
         finally:
             raw_pending.unlink(missing_ok=True)
@@ -1722,7 +1949,7 @@ class PiCaptureRuntime:
                     raise RuntimeError(refusal)
                 self._apply_light_setting(name, new_value)
             store.set(name, new_value)
-            self._apply_live_settings(spec.applies)
+            self._apply_live_settings(spec.applies, camera_role=spec.group)
         if self._action_logger is not None:
             self._action_logger.log(
                 "capture_setting_changed",
@@ -1887,7 +2114,9 @@ class PiCaptureRuntime:
             except Exception as exc:
                 print(f"WARNING: saved {name} not applied: {exc}", file=sys.stderr)
 
-    def _apply_live_settings(self, applies: str) -> None:
+    def _apply_live_settings(
+        self, applies: str, *, camera_role: str | None = None
+    ) -> None:
         store = self.capture_settings
         if applies == DETECTION:
             self.session_config = store.session_config(self.session_config)
@@ -1898,7 +2127,14 @@ class PiCaptureRuntime:
                 self._settling_observer.threshold = self.session_config.motion_threshold
         elif applies == CAMERA:
             self._push_camera_settings()
+            previous_settings = self.controller.settings
             self.controller.settings = store.camera_settings(self.mode)
+            if self.controller.settings != previous_settings and (
+                camera_role is None or camera_role == self.mode.value
+            ):
+                setter = getattr(self.camera, "set_preview_settings", None)
+                if callable(setter):
+                    setter(self.controller.settings)
         else:
             return
         self.controller.configuration = replace(
@@ -1912,12 +2148,12 @@ class PiCaptureRuntime:
         self.camera.role_settings = self.capture_settings.role_settings()
 
     def start_work_order(self):
-        """Open a work order; rejected in SessionMode.NORMAL.
-
-        Closed-set per-slide verification is the default. The work-order
-        lifecycle only unlocks for OPEN_RETRIEVAL/HYBRID/HYBRID_SHADOW; in
-        NORMAL this overrides the blanket ``__getattr__`` delegation with a
-        hard reject so normal-mode capture is unchanged."""
+        """#153: closed-set per-slide verification is the default -- the
+        work-order lifecycle only unlocks for OPEN_RETRIEVAL/HYBRID/
+        HYBRID_SHADOW (#269 gives Hybrid the same real work-order bracket
+        Open Retrieval already has). Without it (SessionMode.NORMAL),
+        override the blanket ``__getattr__`` delegation below with a hard
+        reject so normal-mode capture stays byte-for-byte unchanged."""
         if self.session_mode is SessionMode.NORMAL:
             raise RuntimeError(
                 "start_work_order requires --open-retrieval"
@@ -1928,6 +2164,47 @@ class PiCaptureRuntime:
             self.has_work_orders = True
             self._sync_phase()
             return result
+
+    def start_session(self):
+        """Rebind the live capture loop after a completed session."""
+        with self._lock:
+            workflow = self.workflow.start_session()
+            if workflow is self.workflow:
+                return workflow.snapshot()
+            self.workflow = workflow
+            self.work_order_open = False
+            self.has_work_orders = False
+            self._draining_blocks = False
+            self._pending_slide_payload = None
+            self._pending_slide_id = None
+            self._slide_benchmark_started_at = None
+            self._slide_benchmark_trigger_to_presence_ms = None
+            self._slide_benchmark_retake_count = 0
+            self._pending_slide_profile_stage_fields = None
+            self.last_error = None
+            self._led_flush_frames = 0
+            if self._action_logger is not None:
+                self._action_logger = ActionLogger(
+                    self._action_logger.path.with_name(
+                        f"workflow_actions_session_{workflow.session.number}.log"
+                    ),
+                    session_number=workflow.session.number,
+                    print_sink=self._action_logger.print_sink,
+                )
+            if self.profile:
+                self.motion_curve_writer.__exit__(None, None, None)
+                self.motion_curve_path = self.capture_root / (
+                    f"motion_curve_session_{workflow.session.number}.csv"
+                )
+                self.motion_curve_writer = MotionCurveWriter(
+                    self.motion_curve_path, interval=MOTION_CURVE_FLUSH_INTERVAL_S
+                ).__enter__()
+                self._settling_observer = SettlingObserver(
+                    self.session_config.motion_threshold
+                )
+            self._build_controller(CaptureMode.BLOCK)
+            self.controller.start()
+            return workflow.snapshot()
 
     def end_session(self, *, confirm: bool):
         """Flush + upload profile artifacts before finalizing.
@@ -1973,7 +2250,7 @@ class PiCaptureRuntime:
             raise errors[0]
 
     def finish_work_order(self):
-        # Same NORMAL-only gate as start_work_order above.
+        # #269: same NORMAL-only gate as start_work_order above.
         if self.session_mode is SessionMode.NORMAL:
             raise RuntimeError(
                 "finish_work_order requires --open-retrieval"
@@ -2040,8 +2317,13 @@ def run_one_command(workflow: SessionWorkflow, line: str) -> str:
         return f"Connectivity problem, still running -- {exc}"
     except (RuntimeError, CaptureSettingError) as exc:
         return f"Rejected: {exc}"
-    except ValueError:
+    except UsageError:
         return command_cheat_sheet()
+    except ValueError as exc:
+        return f"Rejected: {exc}"
+    except OSError as exc:
+        # Camera worker dropout; the reconnect loop owns recovery.
+        return f"Camera problem, still running -- {exc}"
     return _render_result(command, result)
 
 
@@ -2235,8 +2517,9 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    # Reject any two-or-more scoring-mode flag combination loudly here,
-    # before any store/camera/workflow side effect runs.
+    # #247: reject any two-or-more scoring-mode flag combination loudly here,
+    # before any store/camera/workflow side effect runs -- "before capture
+    # can begin" means before this, not just before the first frame.
     try:
         session_mode = resolve_session_mode(
             open_retrieval=args.open_retrieval,
@@ -2247,13 +2530,17 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    # A missing, malformed, stale, or version-incompatible Hybrid
+    # #249: a missing, malformed, stale, or version-incompatible Hybrid
     # Configuration must block --hybrid/--hybrid-shadow startup loudly,
-    # before any store/camera/workflow side effect. NORMAL/OPEN_RETRIEVAL
-    # never read the handoff file.
-    # `ProcessingStore.freeze_hybrid_pool` builds fingerprints from the
-    # descriptor recipe named here. Only the names cross the wire, so the
-    # processing computer never needs its own copy of the Pi-local file.
+    # before any store/camera/workflow side effect -- same "before capture
+    # can begin" placement as the conflicting-flags check just above.
+    # NORMAL/OPEN_RETRIEVAL never call this and are completely unaffected by
+    # an absent or broken handoff file.
+    # #250: the descriptor recipe named in the loaded Hybrid Configuration is
+    # what `ProcessingStore.freeze_hybrid_pool` must build fingerprints from
+    # -- names only cross the wire (small JSON strings), never the whole
+    # configuration object, so the processing computer never needs its own
+    # copy of the Pi-local handoff file.
     hybrid_descriptor_names: tuple[str, ...] = ()
     hybrid_candidate_configuration: dict[str, object] | None = None
     if session_mode in (SessionMode.HYBRID, SessionMode.HYBRID_SHADOW):
@@ -2290,15 +2577,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    # The Pi's resolved SessionMode and the session's durable
-    # `sessions.session_mode` column must never silently disagree, or a
-    # Hybrid work order could fall through to the full N-by-N scoring path.
-    # Hard-fail before the camera opens or `SessionWorkflow` is built. The
-    # durable column is deliberately NOT auto-corrected: that would rewrite
-    # the scoring mode of a session whose data may already be captured
-    # under the other mode. `getattr(..., None)` skips the check for test
-    # doubles that lack `session_mode`; a real `SessionIdentity` always
-    # has it.
+    # #269 hardening: the Pi's own resolved SessionMode and the durable
+    # `sessions.session_mode` column this session was actually started with
+    # must never silently disagree -- that gap is exactly what let a Hybrid
+    # work order fall through to the full N-by-N scoring path (#269 AC:
+    # "Hybrid never runs the full N-by-N scoring path... on the live
+    # finish_work_order path OR on _recover_work_orders' restart-recovery
+    # sweep"). `SessionIdentity.session_mode` rides the SAME resume_session
+    # round trip over `/rpc` that already ran above -- no new store method.
+    # Hard-fail here, before the camera opens or `SessionWorkflow` is built:
+    # this is startup-time validation, so a clear nonzero-exit refusal is
+    # correct. Auto-correcting the durable column to match the flags is
+    # deliberately NOT done -- that would silently rewrite the scoring mode
+    # of a session whose data may already be captured under the other mode.
+    # `getattr(..., None)` tolerates a bare test double or pre-#269 payload
+    # that has no `session_mode` attribute at all (skips the check rather
+    # than raising); a real `SessionIdentity` always has the field (default
+    # "normal"), so this never fires on the live path.
     durable_mode = getattr(session, "session_mode", None)
     if durable_mode is not None and durable_mode != session_mode.value:
         print(
@@ -2314,12 +2609,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     # Delayed import keeps laptops/tests free of the Pi-only picamera2 package.
-    from picamera2_adapter import Picamera2Adapter
+    from camera_process import ProcessCameraAdapter
 
     try:
-        camera = Picamera2Adapter()
+        camera = ProcessCameraAdapter()
         camera.led_only_blocks = args.led_only_blocks
-    except RuntimeError as exc:
+    except (RuntimeError, OSError) as exc:
         print(
             f"Could not open the camera: {exc}\n"
             "Is another run_pi_session.py already running? "

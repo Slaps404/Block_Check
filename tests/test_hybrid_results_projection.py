@@ -1,15 +1,16 @@
-"""`ProcessingStore.list_hybrid_results`.
+"""TDD coverage for #252's follow-up: `ProcessingStore.list_hybrid_results`.
 
 `list_results_ready_work_orders` can never surface a Hybrid row --
 `finish_work_order` deliberately skips `_score_work_order` (the only thing
 that ever sets `lifecycle_state='results_ready'`) for HYBRID/HYBRID_SHADOW,
-parking those work orders at `finalized` forever. This file drives a
+parking those work orders at `finalized` forever. This file drives a NEW,
 separate read (`list_hybrid_results`) that surfaces in-flight and resolved
 Hybrid rows across every work order in a Hybrid session, projecting the
 row's internal `job_state` into a durable-safe `verdict` the caller sees:
 `ERROR` / `PENDING` / the real `PASS`/`REVIEW`.
 
-Store-only harness: synthetic captures, an injected slide preprocessor, and an injected
+Mirrors `tests/test_hybrid_slide_queue.py`'s store-only harness: synthetic
+captures, an injected slide preprocessor, and an injected
 `score_cache_builder` -- no camera, no network, `Event`-based blocking
 stands in for "the job is genuinely still running" wherever a test needs
 that proof.
@@ -93,8 +94,41 @@ def test_unresolved_hybrid_capture_is_not_a_results_row(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 1-2. A queued Hybrid slide projects PENDING, then resolves IN PLACE after
-#      wait_for_jobs(): same row identity, new verdict.
+# 1. A queued-but-unscored Hybrid slide projects PENDING.
+# ---------------------------------------------------------------------------
+
+
+def test_queued_hybrid_slide_projects_pending(tmp_path):
+    entered = Event()
+    release = Event()
+
+    def score_cache_builder(specimen: PreparedSpecimen) -> LockedScoreCache:
+        if specimen.role == "slide":
+            entered.set()
+            assert release.wait(timeout=5), "test did not release the scoring job"
+        return _score_cache_builder(specimen)
+
+    store = _make_store(tmp_path, score_cache_builder=score_cache_builder)
+    session_number, _ = _freeze_hybrid_session(
+        store, "hybrid", ("11111111", "22222222"),
+    )
+
+    capture_id = store.record_slide_capture(
+        session_number, _write_slide_png(tmp_path / "slide.png"),
+        captured_at=STARTED_AT, result=_valid_slide_result("11111111"),
+        duration_ms=5.0,
+    )
+    assert entered.wait(timeout=5), "background job never started"
+
+    rows = store.list_hybrid_results(session_number)
+    assert _row_for(rows, capture_id)["verdict"] == "PENDING"
+
+    release.set()
+    store.wait_for_jobs()
+
+
+# ---------------------------------------------------------------------------
+# 2. Resolves IN PLACE after wait_for_jobs(): same row identity, new verdict.
 # ---------------------------------------------------------------------------
 
 
@@ -136,7 +170,7 @@ def test_hybrid_slide_resolves_in_place_after_wait_for_jobs(tmp_path):
 
 
 def test_completed_hybrid_worker_writes_projected_jpeg_evidence(tmp_path):
-    """Projected evidence paths must exist after the real worker completes."""
+    """#252: projected evidence paths must exist after the real worker completes."""
     store = _make_store(tmp_path)
     session_number, _ = _freeze_hybrid_session(
         store, "hybrid", ("11111111", "22222222"),
@@ -211,7 +245,7 @@ def test_rows_from_multiple_work_orders_all_project_including_outstanding_job(tm
     genuinely outstanding (stuck mid-scoring, on the single-worker
     executor); work order 2 is opened afterward and is still `capturing`
     -- never `finalized`, never `results_ready` -- yet its own row
-    (resolved via the synchronous, executor-free Out-of-Pool Claim path,
+    (resolved via #251's synchronous, executor-free Out-of-Pool Claim path,
     so it cannot get stuck queued behind work order 1's blocked job) still
     projects. Proves both halves of the acceptance criterion at once: an
     earlier work order's outstanding job does not hide a later work order's
@@ -251,7 +285,8 @@ def test_rows_from_multiple_work_orders_all_project_including_outstanding_job(tm
     )
 
     # `start_work_order` resets the session phase back to `blocks` for a
-    # fresh bracket -- re-enter
+    # fresh bracket (mirrors `test_starting_the_next_work_order_returns_the
+    # _session_to_block_capture` in test_session_workflow.py) -- re-enter
     # `slides` directly, WITHOUT `wait_for_jobs()` (job 1 is still stuck,
     # and there are zero blocks pending for work order 2 anyway, so nothing
     # here needs to wait on the executor).
@@ -261,7 +296,7 @@ def test_rows_from_multiple_work_orders_all_project_including_outstanding_job(tm
     assert store.try_enter_slides(session_number)
 
     # Work order 2's pool is deliberately never frozen -- claiming ANY
-    # block_id is therefore an Out-of-Pool Claim, decided
+    # block_id is therefore an Out-of-Pool Claim (#251), decided
     # synchronously inside `record_slide_capture`'s own transaction with
     # NO job submitted to the (currently occupied) single-worker executor.
     # Submitting a real job here would queue it FIFO behind work order 1's

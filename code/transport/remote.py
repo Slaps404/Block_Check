@@ -1,4 +1,4 @@
-"""HTTP proxy that stands in for ``ProcessingStore`` across the wire.
+"""HTTP proxy that stands in for ``ProcessingStore`` across the wire (#115).
 
 ``RemoteProcessingStore`` mirrors the ``/rpc``-whitelisted surface used by
 ``SessionWorkflow`` (see ``_RPC_METHODS`` there), so the workflow runs
@@ -23,7 +23,7 @@ Two-level error model:
 The request_id contract (ADR 0002, the load-bearing rule): one uuid4 hex is
 minted per *logical* proxy call, in ``_rpc`` below, BEFORE the retry loop
 starts, and that same id rides on every attempt. A fresh id per attempt
-would silently defeat the server's ``request_ledger``: the server
+would silently defeat the server's ``request_ledger`` (#114): the server
 dedupes on exact ``request_id`` match, so a retry that changed its id would
 be executed twice instead of replayed once.
 """
@@ -123,7 +123,7 @@ class RemoteProcessingStore:
     executor, not one session's) -- do not take a session number. The server
     route is still ``/sessions/{n}/rpc`` and its dispatch table ignores ``n``
     for exactly those two methods (see ``_RPC_METHODS`` in
-    ``session_workflow.py``), so this proxy sends a placeholder ``0`` for
+    ``session/rpc_server.py``), so this proxy sends a placeholder ``0`` for
     them and keeps their public signature identical to the real store's.
     """
 
@@ -294,11 +294,15 @@ class RemoteProcessingStore:
             "result": store_wire.encode(result),
             "duration_ms": duration_ms,
             "request_id": stable_request_id,
-            # Durable Hybrid scheduling-order key. `None` (ordinary callers)
-            # keeps ordinary FIFO ordering on the server.
+            # #256: thread the durable Hybrid scheduling-order key (#255)
+            # across the wire. `None` (every ordinary caller today) is
+            # dropped by `_dispatch_slide_upload`'s `metadata.get("priority")`
+            # read, preserving today's ordinary-FIFO behavior unchanged.
             "priority": priority,
-            # `--profile` gate. `False` (the default) keeps the upload
-            # unprofiled.
+            # #258: thread the `--profile` gate across the wire, mirroring
+            # `priority` immediately above. `False` (the default, every
+            # pre-#258 caller) preserves today's unprofiled behavior
+            # unchanged.
             "profile": profile,
             "source_token": hashlib.sha256(image).hexdigest(),
         }
@@ -330,8 +334,8 @@ class RemoteProcessingStore:
         request_id: str | None = None,
         source_token: str | None = None,
     ) -> RecaptureOutcome:
-        """Binary-upload counterpart of `record_slide_capture` for an
-        accepted recapture: same framed-metadata-plus-PNG-bytes shape, but
+        """#256: binary-upload counterpart of `record_slide_capture` for an
+        accepted recapture -- same framed-metadata-plus-PNG-bytes shape, but
         posted to the dedicated `/recapture-slide` route (never `/slides`,
         so the two response shapes -- a bare capture-id string here vs. a
         `RecaptureOutcome` envelope -- can never be confused) and decoded as
@@ -388,8 +392,8 @@ class RemoteProcessingStore:
         Python calls this only after normal attribute lookup fails, so the
         hand-written proxies above (and every real attribute) still win. Every
         other remote operation is built from its `RpcOp`, which is also what
-        derives `RPC_METHODS`/`RPC_ARITY` on the server, so the three
-        surfaces cannot drift apart.
+        derives `RPC_METHODS`/`RPC_ARITY` on the server: one table, so the
+        three surfaces cannot drift apart the way #255/#256 did.
         """
         op = PROXY_OPS.get(name)
         if op is None:
@@ -410,7 +414,7 @@ class RemoteProcessingStore:
     #
     # `receive_capture` is NOT implemented here. It already has a dedicated,
     # binary-body `/captures` route and an existing HTTP client
-    # (`session_workflow.HttpCaptureClient.upload`) that speaks it with the
+    # (`session.outbox_transport.HttpCaptureClient.upload`) that speaks it with the
     # right headers (`X-Capture-Id`, `X-Block-Id`, `X-Checksum-Sha256`,
     # `X-Captured-At`, `X-Block-Recapture`). Re-implementing it here would
     # either duplicate that logic verbatim or thinly wrap it for no benefit;

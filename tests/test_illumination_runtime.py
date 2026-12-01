@@ -460,9 +460,10 @@ def startup(monkeypatch):
     monkeypatch.setattr(run_pi_session, "ActionLogger", lambda *args, **kwargs: object())
     monkeypatch.setattr(run_pi_session, "install_camera_release_signals", lambda: ())
 
-    import picamera2_adapter
+    import camera_process
 
-    monkeypatch.setattr(picamera2_adapter, "Picamera2Adapter", lambda: camera)
+    # main() opens the camera through the worker-process adapter.
+    monkeypatch.setattr(camera_process, "ProcessCameraAdapter", lambda: camera)
     return camera, illumination
 
 

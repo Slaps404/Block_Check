@@ -1,4 +1,8 @@
-"""Pytest fixtures and import paths for the test suite."""
+"""
+Pytest fixtures for v2 claimed-pair MVP tests.
+
+Retired Phase 3 fixtures are available in Git history.
+"""
 
 from __future__ import annotations
 

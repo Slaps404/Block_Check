@@ -55,7 +55,6 @@ def test_dense_pair_calculates_only_mask_iou():
     assert result.score == pytest.approx(result.mask_iou)
 
 
-
 def test_decide_has_only_pass_and_review():
     assert decide(PASS_THRESHOLD)[0] == "PASS"
     assert decide(PASS_THRESHOLD - 0.001)[0] == "REVIEW"

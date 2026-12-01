@@ -1,1 +1,1 @@
-"""Processing-store transport: wire codec, RPC table, and HTTP proxy."""
+"""Package cluster — deepen public seams later."""

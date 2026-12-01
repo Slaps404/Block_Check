@@ -1,4 +1,4 @@
-"""Walking-skeleton transport shell for the kiosk.
+"""Walking-skeleton transport shell for the kiosk (#121 / 119a).
 
 Proves the Pi-local relay boots over real HTTP on localhost, serves ONE
 extracted screen to Chromium with the ``<x-dc>``/``deck-stage.js`` deck runtime
@@ -31,7 +31,7 @@ from session.workflow import (
     SessionWorkflow,
 )
 
-# Reuse test_session_workflow's real-workflow scoring fixtures/helpers
+# #153: reuse test_session_workflow's real-workflow scoring fixtures/helpers
 # rather than re-deriving a second work-order lifecycle harness. Imported at
 # module level (not locally inside the test) so pytest can see
 # ``lightweight_qc_artifacts`` as a requestable fixture -- autouse fixtures
@@ -58,6 +58,7 @@ from store_harness import (  # noqa: F401
 def _lightweight_qc(lightweight_qc_artifacts, lightweight_slide_qc):  # noqa: F811
     """Autouse shims do not cross module boundaries, so opt this
     module into both shared harness QC fixtures."""
+
 
 STARTED_AT = datetime(2026, 7, 8, 12, 0, 0, tzinfo=timezone.utc)
 _INDEX_HTML = (
@@ -137,9 +138,23 @@ def test_snap_page_serves_space_to_capture_ui():
     assert content_type.startswith("text/html")
     html = body.decode()
     assert "/preview-frame" in html
-    assert '"snap_quiet"' in html
-    assert '"deskew_quiet"' in html
+    assert '"snap_angles"' in html
+    assert '"deskew_angles"' in html
+    assert '<input id="camera-angle"' in html
+    assert '<select id="light-angle"' in html
+    assert '<option value="full">Full</option>' in html
+    assert 'id="tissue"' in html
+    assert 'id="light-angle"' in html
     assert 'id="note"' in html
+
+
+def test_snap_page_has_angle_specific_checkerboard_capture():
+    _, _, body = _fetch(None, '/snap')
+    html = body.decode()
+    assert 'Capture checkerboard' in html
+    assert 'id="checkerboard-btn"' in html
+    assert '"checkerboard"' in html
+    assert '4 mm' in html
 
 
 def test_relay_boots_and_serves_one_screen_without_the_deck_runtime():
@@ -173,22 +188,22 @@ def test_relay_boots_and_serves_one_screen_without_the_deck_runtime():
              "renderResultsTable(state.results_rows || [])"],
             [],
         ),
-        # CSS vars backing the four-state colors (lookup table itself is
+        # #248: CSS vars backing the four-state colors (lookup table itself is
         # pinned against Python in test_kiosk_results_table).
         (["--rt-error:", "--rt-pending:"], []),
-        # An unrecognized verdict falls through to rt-unknown, not REVIEW.
+        # #248: an unrecognized verdict falls through to rt-unknown, not REVIEW.
         (
             ['function rtStateClass(verdict) '
              '{ return RT_STATE_COLOR[verdict] || "rt-unknown"; }'],
             ['icon + (verdict || "REVIEW")'],
         ),
-        # The repaint fingerprint includes r.verdict so PENDING repaints.
+        # #248: the repaint fingerprint includes r.verdict so PENDING repaints.
         (
             ["JSON.stringify(rows.map(r =>",
              "[r.work_order, r.block_id, r.verdict, r.capture_id, r.claim_reason,"],
             [],
         ),
-        # Auto-open considers ERROR as well as REVIEW.
+        # #248: auto-open considers ERROR as well as REVIEW.
         (
             ['function rtNeedsAttention(verdict) '
              '{ return verdict === "ERROR" || verdict === "REVIEW"; }',
@@ -227,7 +242,7 @@ def test_state_endpoint_forwards_the_view_results_guard():
 
 
 def test_end_to_end_tap_over_http_mutates_the_real_workflow(tmp_path):
-    """The whole thread through the REAL stack: browser POST -> HTTP
+    """The whole 119a thread through the REAL stack: browser POST -> HTTP
     server -> relay -> dispatch -> SessionWorkflow -> remote store, then the
     read path shows the mutation. No fakes below the HTTP boundary."""
     store = ProcessingStore(tmp_path / "processing")
@@ -259,12 +274,11 @@ def test_end_to_end_tap_over_http_mutates_the_real_workflow(tmp_path):
     assert status == 200 and result["ok"] is True
     # Read path reflects the write: a block_scanned event now tails the log.
     # (snapshot().latest_block_id only fills at CAPTURE time, not scan time --
-    # a distinction the screen-07 router must respect.)
+    # a distinction 119b's screen-07 router must respect.)
     assert after["event_count"] > before["event_count"]
     assert after["last_event"]["block_id"] == "51151378"
     # Durable mutation landed exactly once on the real store.
     assert store.awaiting_capture_blocks(session.number) == ("51151378",)
-
 
 
 def test_catalog_endpoint_serves_the_static_screen_catalog():
@@ -364,7 +378,7 @@ def _still_payload(tmp_path):
          _preview_payload, ()),
         ("review_still_jpeg", "/review-still?id=capture_1", "image/jpeg",
          _still_payload, ()),
-        # Expanded REVIEW row's contact sheet.
+        # #151: expanded REVIEW row's contact sheet.
         ("inspection_sheet_bytes", "/inspection-sheet?path=capture_9__51151378.png",
          "image/png", lambda _: b"\x89PNGfakepng", ("capture_9__51151378.png",)),
         ("results_evidence_bytes",
@@ -437,11 +451,12 @@ def test_get_results_evidence_reads_laptop_artifact_through_remote_store(tmp_pat
 def test_get_inspection_sheet_returns_the_real_contact_sheet_for_a_scored_review_row(
     tmp_path,
 ):
-    """Expanding a REVIEW row must reach a REAL rendered contact sheet
+    """#153: expanding a REVIEW row must reach a REAL rendered contact sheet
     through the full server -> relay -> ``SessionWorkflow.
     inspection_sheet_bytes`` path -- not only the pure ``kiosk.inspection``
     projection layer. Drives a real work-order lifecycle to a
-    claim-disagreement REVIEW verdict, then fetches the sheet over real HTTP.
+    claim-disagreement REVIEW verdict (mirrors ``test_session_workflow``'s
+    contact-sheet tests), then fetches the sheet over real HTTP.
     ``lightweight_qc_artifacts`` is requested explicitly (see the module-level
     import comment above) since autouse fixtures don't cross module
     boundaries."""

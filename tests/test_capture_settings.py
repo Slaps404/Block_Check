@@ -580,3 +580,77 @@ def test_run_one_command_renders_settings_and_rejections(tmp_path):
     relisted = run_pi_session.run_one_command(runtime, "settings")
     line = next(row for row in relisted.splitlines() if "block.exposure_us" in row)
     assert "20000" in line and "*" in line
+
+
+def test_active_camera_edits_update_preview_before_calibration(tmp_path):
+    class PreviewCamera(_Camera):
+        def __init__(self):
+            self.applied = []
+
+        def set_preview_settings(self, settings):
+            self.applied.append(settings)
+
+    camera = PreviewCamera()
+    runtime = _runtime(tmp_path, camera=camera)
+    runtime.set_setting("block.analogue_gain", 2.5)
+    runtime.set_setting("block.contrast", 1.5)
+    assert camera.applied[-1] == runtime.controller.settings
+    assert camera.applied[-1].analogue_gain == 2.5
+    assert camera.applied[-1].contrast == 1.5
+    runtime.set_setting("slide.analogue_gain", 3)
+    assert camera.applied[-1].analogue_gain == 2.5
+    runtime.reset_settings()
+    assert camera.applied[-1] == camera_settings_for("block")
+
+
+def test_preview_updates_survive_still_resume_and_clear_stale_lock():
+    from pathlib import Path
+    from dataclasses import replace
+    from test_picamera2_adapter import _FakeCamera, _adapter
+
+    camera = _FakeCamera()
+    adapter = _adapter(camera)
+    adapter.start_preview(settings=camera_settings_for("block"), size=(640, 480), fps=10)
+    adapter.activate_mode("block")
+    updated = replace(camera_settings_for("block"), exposure_us=21000,
+                      analogue_gain=2.5, contrast=1.5, sharpness=2.0)
+    adapter.set_preview_settings(updated)
+    assert adapter._preview_config["controls"]["ExposureTime"] == 21000
+    assert adapter._preview_config["controls"]["AnalogueGain"] == 2.5
+    assert adapter._effective_controls(updated)["ExposureTime"] == 21000
+    adapter.capture_still(Path("snap.png"), settings=updated, size=(120, 100))
+    saved_config = next(call[1] for call in camera.calls
+                        if isinstance(call, tuple) and call[0] == "capture_file")
+    assert saved_config["controls"]["AnalogueGain"] == 2.5
+    adapter.resume_preview()
+    assert adapter._preview_config["controls"]["Contrast"] == 1.5
+
+
+def test_kiosk_camera_values_reach_debug_snap(tmp_path):
+    class SnapCamera(_Camera):
+        def capture_still(self, path, *, settings, size):
+            self.settings = settings
+
+        def resume_preview(self):
+            pass
+
+    camera = SnapCamera()
+    runtime = _runtime(tmp_path, camera=camera)
+    for name, value in {"exposure_us": 21000, "analogue_gain": 2.5,
+                        "colour_gain_red": 2, "colour_gain_blue": 1.5,
+                        "contrast": 1.5, "sharpness": 2}.items():
+        runtime.set_setting("block." + name, value)
+    runtime._capture_debug_still(tmp_path / "snap.png")
+    assert camera.settings == runtime.capture_settings.camera_settings(CaptureMode.BLOCK)
+    assert camera.settings.exposure_us == 21000
+    assert camera.settings.colour_gains == (2, 1.5)
+
+
+def test_reset_other_role_does_not_invalidate_active_preview(tmp_path):
+    class PreviewCamera(_Camera):
+        def set_preview_settings(self, settings):
+            raise AssertionError("inactive-role changes must not touch preview")
+
+    runtime = _runtime(tmp_path, camera=PreviewCamera())
+    runtime.set_setting("slide.analogue_gain", 3)
+    runtime.reset_settings()

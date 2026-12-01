@@ -1,4 +1,4 @@
-"""Scanner-keyed block inventory behavior."""
+"""Scanner-keyed block inventory behavior (issue #84)."""
 from __future__ import annotations
 
 import cv2

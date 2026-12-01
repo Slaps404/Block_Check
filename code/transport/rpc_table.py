@@ -1,19 +1,29 @@
-"""Single declarative table for the ``/rpc`` transport seam.
+"""Single declarative table for the ``/rpc`` transport seam (#195, Phase 2).
 
-Each remote store operation is declared once here instead of being kept in
-sync by hand across ``ProcessingStore``, the ``session/rpc_server.py``
-dispatch/arity whitelists, and the ``RemoteProcessingStore`` proxy. Each
-``RpcOp`` entry names a method, its wire parameter names (in argument-list
-order), which trailing parameters have defaults, whether ``request_id`` is
-forwarded into the store call and/or exposed on the proxy's own signature,
-any encode/decode transforms needed for non-JSON-native values, and the
-result codec used to validate and decode the response.
+Before this module, one remote store operation was hand-written in four
+places: ``ProcessingStore`` (the real method), ``_RPC_METHODS`` (a dispatch
+lambda in ``session/rpc_server.py``), ``_RPC_ARITY`` (a hand-counted
+``(min, max)`` tuple next to it), and ``RemoteProcessingStore`` (a proxy
+method in ``transport/remote.py``). Keeping the last three in sync was asserted
+by exactly one test, and the code's own history (issue #255/#256) shows they
+drifted: a parameter was added to the store method and never threaded
+through the whitelist.
+
+This module is the one place the contract lives now. Each ``RpcOp`` entry
+names a method, its wire parameter names (in argument-list order), which
+trailing parameters have defaults, whether ``request_id`` is forwarded into
+the store call and/or exposed on the proxy's own signature, any
+encode/decode transforms needed for non-JSON-native values, and the result
+codec used to validate and decode the response.
 
 From this table:
 
 * ``RPC_METHODS`` / ``RPC_ARITY`` (consumed by ``session/rpc_server.py``) are
-  DERIVED. ``RPC_ARITY`` is computed as ``(required, len(params))``, so a
-  store parameter cannot be added without the arity whitelist following it.
+  DERIVED -- ``RPC_ARITY`` is computed as ``(required, len(params))``, so the
+  #255/#256 class of bug (a store parameter added but never threaded through
+  the arity whitelist) can no longer happen: arity is arithmetic on the same
+  ``params``/``defaults`` the dispatch lambda already uses, not a second
+  hand-maintained tuple.
 * ``BARE_DICT_TUPLE_METHODS`` is derived from ``bare_dict_tuple``.
 * ``PROXY_OPS`` (consumed by ``transport/remote.py``'s ``__getattr__``) holds
   every op whose proxy method is safe to synthesize generically.
@@ -33,6 +43,13 @@ they are not shaped like the rest:
   ``/recapture-slide`` routes, never the plain-JSON ``/rpc`` envelope; their
   dispatch lambdas ARE still generic-table-driven, since the server always
   decodes them from an ``args`` list either way.
+
+Note on introspection (why this table is transcribed, not derived): the
+lambdas this table replaces all shared the signature
+``(store, session_number, args, request_id)`` and unpacked ``args``
+positionally in the body, so there was no parameter metadata left to read
+back out of them mechanically. Every entry below was hand-verified against
+the literal ``_RPC_METHODS``/``_RPC_ARITY`` contents it replaces.
 
 This module is deliberately lighter than ``session.workflow``: it imports
 only stdlib, ``transport.wire``, ``session.workflow_types`` (the lightweight
@@ -99,7 +116,10 @@ def _codec_list(cls: type) -> ResultCodec:
 def _codec_bare_list() -> ResultCodec:
     """``awaiting_capture_blocks``: a ``dumps_list`` envelope of bare strings.
 
-    Validation is parse-only (no shape check).
+    Matches the original behavior exactly: this method was never listed in
+    any of the three old per-method validation dicts, so validation was only
+    ever "is this valid JSON at all" -- no shape check -- while the real
+    decode used ``loads_list(None, ...)``.
     """
     def validate(method: str, text: str) -> None:
         json.loads(text)
@@ -115,10 +135,12 @@ def _codec_json(
 ) -> ResultCodec:
     """A bare JSON scalar/collection, optionally type-checked and/or cast.
 
-    ``expected_type=None`` means parse-only validation with no shape
-    assertion (used by ``unscan_block``/``has_work_orders``, whose decode
-    still casts to ``bool``). This looser validation is intentional; adding
-    a shape check there would change existing wire behavior.
+    ``expected_type=None`` reproduces the original "method absent from
+    ``_JSON_RESULT_TYPES``" behavior: parse-only, no shape assertion (this is
+    intentionally preserved for ``unscan_block``/``has_work_orders``, which
+    were never added to that dict even though their decode already casts to
+    ``bool`` -- a pre-existing inconsistency, not something this refactor
+    should silently "fix").
     """
     def validate(method: str, text: str) -> None:
         value = json.loads(text)
@@ -194,7 +216,10 @@ class RpcOp:
 
     @property
     def required(self) -> int:
-        """Count of leading params with no default (defaults are always trailing)."""
+        """Count of leading params with no default -- defaults are always
+        trailing, exactly like real Python parameter lists and like the
+        ``_RPC_ARITY`` tuples this replaces, so this is arithmetic rather
+        than a second hand-counted field."""
         return len(self.params) - len(self.defaults)
 
     @property
@@ -440,7 +465,7 @@ BARE_DICT_TUPLE_METHODS: frozenset[str] = frozenset(
 
 # ---------------------------------------------------------------------------
 # client side: generic proxy-call invocation for RemoteProcessingStore's
-# __getattr__. Only ops with proxy_override=False are exposed here. The
+# __getattr__. Only ops with proxy_override=False are exposed here -- the
 # other four (resume_session, summarize, record_slide_capture,
 # recapture_hybrid_slide) keep a real, hand-written method on the class, so
 # normal attribute lookup finds those before __getattr__ is ever consulted.
@@ -454,9 +479,11 @@ PROXY_OPS: dict[str, RpcOp] = {
 def validate_rpc_payload(method: str, body: bytes) -> None:
     """Validate a successful /rpc response shape, still inside the retry loop.
 
-    An unrecognized method name (never expected, since every proxied method
-    comes from this table) falls back to a parse-only check rather than
-    raising.
+    Mirrors the original ``RemoteProcessingStore._validate_rpc_payload``: an
+    unrecognized method name (there should never be one, since every method
+    this proxy can call is drawn from this same table) falls back to a bare
+    parse-only check rather than raising, matching the original's permissive
+    default for a method absent from all three legacy lookup dicts.
     """
     text = body.decode("utf-8")
     op = RPC_TABLE_BY_NAME.get(method)
@@ -478,7 +505,8 @@ def invoke_proxy(
     ``store`` is the ``RemoteProcessingStore`` instance (needs ``_rpc`` and
     ``_PLACEHOLDER_SESSION``). Accepts both calling conventions every current
     proxy method mixes: positional-by-order and keyword-by-name for each
-    wire parameter.
+    wire parameter -- a strict superset of what any single hand-written
+    signature accepted, so no existing call site can be broken by it.
     """
     if op.uses_session:
         if not args:

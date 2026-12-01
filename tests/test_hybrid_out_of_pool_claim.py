@@ -1,14 +1,17 @@
-"""Out-of-Pool Claim (CONTEXT.md glossary entry): a Hybrid slide whose
-decoded block id is absent from ITS OWN work order's frozen Hybrid Candidate
-Pool.
+"""TDD coverage for #251: an Out-of-Pool Claim (CONTEXT.md glossary entry) --
+a Hybrid slide whose decoded block id is absent from ITS OWN work order's
+frozen Hybrid Candidate Pool.
 
-The attempt is REJECTED as an identity mismatch (never scored), gets an
-immediate REVIEW verdict with the reason "block id not found in session
-inventory", and stays durably recorded and attributable to the work order it
-was captured under. This file asserts DB state only, never kiosk/Results
-screen state.
+Per the product decision superseding the issue's original body: the attempt
+is REJECTED as an identity mismatch (never scored), gets an immediate REVIEW
+verdict with the reason "block id not found in session inventory", and stays
+durably recorded and attributable to the work order it was captured under --
+visible on a per-work-order Results view once #252 wires the results-ready
+gate. This file asserts DB state only, never kiosk/Results screen state
+(`lifecycle_state` only reaches `results_ready` via the scoring pass #252
+adds, which Hybrid never calls today).
 
-The key guarantee (see THE ISOLATION TEST below) is closing the
+The real point of this issue (see THE ISOLATION TEST below) is closing the
 hole `resolve_claim`'s existing session-wide `get_set` lookup leaves open:
 `sets` is keyed by `(session_number, block_id)` only, so a block captured
 under work order A is still found by `get_set` when a slide in a DIFFERENT
@@ -18,7 +21,8 @@ order B's own frozen `hybrid_pools` row, never the whole-session `sets`
 table.
 
 Drives everything through `ProcessingStore` with synthetic captures, no
-camera, no real segmentation.
+camera, no real segmentation -- mirrors tests/test_hybrid_work_order_bracket.py
+and tests/test_hybrid_pool_freeze.py's testing decision.
 """
 from __future__ import annotations
 
@@ -117,7 +121,8 @@ def test_out_of_pool_claim_is_reviewed_pool_unmutated_and_capture_continues(
 
     # A following IN-POOL slide capture still processes normally -- capture
     # continues past the rejection with no operator-visible block. Its
-    # verdict legitimately stays PENDING (NULL) until per-slide scoring runs.
+    # verdict legitimately stays PENDING (NULL): #251 only builds the
+    # reject arm; #252 wires the accept arm's per-slide scoring.
     next_capture_id = store.record_slide_capture(
         session.number, _write_slide_png(tmp_path / "slide_valid.png"),
         captured_at=STARTED_AT, result=_valid_slide_result("11111111"),
@@ -129,7 +134,7 @@ def test_out_of_pool_claim_is_reviewed_pool_unmutated_and_capture_continues(
 
 
 # ---------------------------------------------------------------------------
-# THE ISOLATION TEST: claims are scoped to their own work order's pool.
+# THE ISOLATION TEST -- the actual point of this issue.
 # ---------------------------------------------------------------------------
 
 
@@ -191,15 +196,15 @@ def test_isolation_claim_for_a_different_work_orders_block_is_rejected_not_score
 
 
 # ---------------------------------------------------------------------------
-# Negative controls: NORMAL / OPEN_RETRIEVAL do not use the pool guard.
+# Negative controls: NORMAL / OPEN_RETRIEVAL are byte-identical to today.
 # ---------------------------------------------------------------------------
 
 
 def test_normal_mode_missing_block_claim_is_unaffected_by_the_new_guard(tmp_path):
     """NORMAL mode, no work order bracket at all (`stamped_work_order_id`
-    stays None) -- the immediate `resolve_claim` inline path. This must
-    still fire an immediate REVIEW the moment the slide is captured, not
-    deferred."""
+    stays None) -- the pre-#251 immediate `resolve_claim` inline path. This
+    must still fire exactly as it always has: an immediate REVIEW the moment
+    the slide is captured, not deferred."""
     store = _make_store(tmp_path)
     session = store.start_session(started_at=STARTED_AT, session_mode="normal")
     store.begin_block_drain(session.number)
@@ -223,7 +228,7 @@ def test_open_retrieval_missing_block_claim_resolves_review_in_slide_job(
 ):
     """OPEN_RETRIEVAL, WITH an open work order bracket (`stamped_work_order_id`
     is NOT None, exactly the shape the new guard inspects) -- but the mode
-    is not HYBRID/HYBRID_SHADOW, so the guard must not fire. The
+    is not HYBRID/HYBRID_SHADOW, so the new guard must not fire. Today's
     claim remains an Open scoring outcome, not Hybrid's immediate Out-of-Pool
     rejection. With no candidate block, the per-slide job fails closed to
     REVIEW through the ordinary work-order evaluator."""

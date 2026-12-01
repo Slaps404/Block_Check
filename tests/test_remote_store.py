@@ -1,9 +1,9 @@
-"""TDD coverage for the remote store proxy.
+"""TDD coverage for the remote store proxy (issue #115).
 
 Exercises `RemoteProcessingStore` against a REAL `LoopbackCaptureReceiver` +
 `ProcessingStore` (the same server pattern as `tests/test_rpc_store.py` and
 `tests/test_idempotency_ledger.py`), so these tests prove the proxy and the
-server/ledger actually cooperate over the wire -- not just that each
+#114 server/ledger actually cooperate over the wire -- not just that each
 side's mocks agree with each other.
 """
 from __future__ import annotations
@@ -165,7 +165,7 @@ def _list_results_ready(store, session, proxy):
 
 
 def _open_work_order_id(store, session, proxy):
-    # The boot-seed read helper, both None and open-id cases.
+    # #155: the boot-seed read helper, both None and open-id cases.
     assert proxy.open_work_order_id(session.number) is None
     work_order_id = proxy.start_work_order(session.number)
     assert proxy.open_work_order_id(session.number) == work_order_id
@@ -337,7 +337,7 @@ def test_corrupt_slide_outbox_entry_remains_visible_and_blocking(tmp_path):
 
 
 # --------------------------------------------------------------------------
-# freeze_hybrid_pool: reachable through the proxy, same RPC hazard
+# freeze_hybrid_pool (#250): reachable through the proxy, same RPC hazard
 # class as the work-order methods above -- the Pi never holds block masks,
 # so only the real ProcessingStore over /rpc can build fingerprints/caches.
 # --------------------------------------------------------------------------
@@ -378,7 +378,7 @@ def test_freeze_hybrid_pool_round_trips_over_rpc(tmp_path, monkeypatch):
      ("resume", "hybrid_shadow"), ("resume", None)],
 )
 def test_session_identity_carries_the_durable_session_mode_over_rpc(tmp_path, via, mode):
-    """session_mode rides start_session's /rpc args into the durable
+    """#269: session_mode rides start_session's /rpc args into the durable
     sessions.session_mode column, and SessionIdentity.session_mode comes back
     on both start_session and resume_session (the Pi's startup-mismatch guard
     reads resume_session's identity). Omitted mode defaults to normal."""

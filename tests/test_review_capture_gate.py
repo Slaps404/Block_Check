@@ -1,4 +1,4 @@
-"""Headless capture-review gate core (ADR 0006)."""
+"""Headless capture-review gate core (issue #136, ADR 0006)."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

@@ -1,6 +1,6 @@
-"""Synthetic tests for the blue-paraffin-gated halo relaxation.
+"""Synthetic tests for the blue-paraffin-gated halo relaxation (iteration 047).
 
-On blue-wax blocks the translucent olive tissue rim sits
+On blue-wax blocks (brain 039/040/041) the translucent olive tissue rim sits
 below the default halo Lab-b floor and runs to greener hues, so the default gate
 (`hue<=60, Lab-b>=170`) captures only the dense core. `_grow_tissue_halo` detects
 blue paraffin from the wax region (`_is_blue_paraffin_wax`: median wax sat>=165

@@ -1,10 +1,10 @@
-"""Hybrid queue restart recovery, stale-write
+"""TDD coverage for #255: Hybrid queue restart recovery, stale-write
 protection, and enqueue idempotency.
 
 Reuses tests/test_hybrid_slide_queue.py's synthetic harness (fixed-mask
 block/slide preprocessors, an identical-fingerprint builder, a trivial
 score_cache_builder) -- no camera, no network, no real timing. A "restart"
-is simulated by constructing a SECOND
+is simulated the way the issue prescribes: constructing a SECOND
 ``ProcessingStore`` over the SAME ``tmp_path`` directory, which re-runs
 ``_initialize``/``_recover_jobs`` exactly as a real process restart would.
 """
@@ -139,8 +139,8 @@ def test_recovery_never_resurrects_a_superseded_job(tmp_path):
         captured_at=STARTED_AT, result=_valid_slide_result("11111111"),
         duration_ms=5.0, start_job=False,
     )
-    # Simulate supersession directly; recovery only needs to preserve it
-    # once written.
+    # #256 is the eventual writer of 'superseded'; simulate its effect
+    # directly since this slice only needs to preserve it once written.
     store._set_slide_job_state(capture_id, "superseded")
 
     restarted = _make_store(
@@ -189,8 +189,9 @@ def test_recovery_submits_priority_jobs_first_then_ordinary_fifo(tmp_path, monke
     def recording_submit(
         self, session, work_order_id, block_id, capture_id, slide_path, **kwargs
     ):
-        # Keyword-only profiling args are forwarded unexamined; this test is
-        # only about submission ORDER.
+        # #258 added keyword-only `profile`/`profile_queued_ns` to the real
+        # method; forwarded here unexamined since this test is only about
+        # submission ORDER, not profiling.
         submitted_order.append(capture_id)
         return real_submit(
             self, session, work_order_id, block_id, capture_id, slide_path, **kwargs
@@ -245,7 +246,7 @@ def test_replayed_acceptance_creates_exactly_one_job_and_one_verdict(tmp_path):
 
 # ---------------------------------------------------------------------------
 # 9. Non-vacuous control: NORMAL block-job recovery and NORMAL/OPEN_RETRIEVAL
-#    work-order batch-scoring recovery are unaffected by Hybrid recovery.
+#    work-order batch-scoring recovery are unchanged by this slice.
 # ---------------------------------------------------------------------------
 
 
@@ -265,7 +266,8 @@ def test_normal_mode_block_and_work_order_recovery_are_unaffected(tmp_path):
     # Simulate a restart interrupting BLOCK preprocessing: the durable
     # column says 'processing' (an already-complete block's mask/qc are
     # still on disk, so re-running preprocessing is a harmless no-op here --
-    # this only proves `_recover_jobs`'s block sweep still fires).
+    # this is purely proving `_recover_jobs`'s pre-existing block sweep still
+    # fires, not exercising new behavior).
     with store._connect() as db:
         db.execute(
             "UPDATE sets SET preprocessing_status='processing' "
@@ -273,7 +275,8 @@ def test_normal_mode_block_and_work_order_recovery_are_unaffected(tmp_path):
             (session.number, "11111111"),
         )
     # Simulate a restart interrupting the finalized->scoring work-order
-    # commit: `start_job=False` leaves the row
+    # commit, exactly like `test_finish_work_order_without_request_id_
+    # preserves_todays_behavior` -- `start_job=False` leaves the row
     # `lifecycle_state='scoring'` with no live Future.
     finished_id = store.finish_work_order(session.number, start_job=False)
     assert finished_id == work_order_id

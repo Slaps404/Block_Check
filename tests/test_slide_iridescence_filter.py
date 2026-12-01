@@ -7,11 +7,11 @@ Its fringe produces *green-dominant* pixels (g > r and g > b) which H&E stain
 can never make, so green-dominance marks the artifact. The filter drops a kept
 slide component when most of it sits near green AND its own median stain is low.
 
-The guard
----------
+The guard (the bug fix)
+-----------------------
 A real tissue dot on slide_017 sat right next to the rainbow band, so proximity
-alone wrongly condemned it. The guard never removes a component whose own median
-stain is strong (>= STAIN_GUARD): iridescent fringe is pale, real tissue is
+alone wrongly condemned it. The fix: never remove a component whose own median
+stain is strong (>= STAIN_GUARD) — iridescent fringe is pale, real tissue is
 saturated. test_guard_spares_stained_component_near_green locks this down.
 
 """

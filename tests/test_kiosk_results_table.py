@@ -1,4 +1,4 @@
-"""Pure results-table projection (ADR 0009).
+"""Pure results-table projection (#150, ADR 0009 follow-on).
 
 ``project_results_table(rows)`` is the sort/color/expand-target seam between
 the durable per-slide verdict rows (``SessionWorkflow.
@@ -51,7 +51,7 @@ def test_project_results_table_returns_empty_list_for_no_rows():
 
 
 def test_project_results_table_passes_extra_columns_through_unchanged():
-    # The human work-order number is the results screen's grouping key,
+    # #232: the human work-order number is the results screen's grouping key,
     # and evidence refs feed the expanded row; project_results_table deep-copies
     # each row, so extra SELECT columns must survive untouched.
     evidence = {
@@ -86,7 +86,7 @@ def test_evidence_paths_for_capture(tmp_path, verdict, has_overlay):
 
 
 def test_project_results_table_color_codes_all_four_states():
-    # Hybrid adds two non-verdict row states -- ERROR (amber, a system
+    # #248: Hybrid adds two non-verdict row states -- ERROR (amber, a system
     # failure) and PENDING (gray, still scoring) -- alongside the existing
     # PASS/REVIEW verdicts.
     rows = project_results_table([
@@ -104,7 +104,8 @@ def test_project_results_table_color_codes_all_four_states():
 
 
 def test_project_results_table_sorts_error_review_pass_pending_in_order():
-    # Order is ERROR, REVIEW, PASS, PENDING so a system failure sorts ahead of even a REVIEW match failure.
+    # #248: ordering changes from REVIEW-first to ERROR, REVIEW, PASS, PENDING
+    # so a system failure sorts ahead of even a REVIEW match failure.
     rows = project_results_table([
         _row("cap-1", "b1", "PENDING"),
         _row("cap-2", "b2", "PASS"),
@@ -124,9 +125,12 @@ def test_project_results_table_sorts_error_review_pass_pending_in_order():
 
 
 def test_project_results_table_bad_row_does_not_discard_good_rows_in_batch():
-    # Degradation must be per-row: the sole production caller (kiosk.relay's
-    # /state poll) is unguarded, so one malformed row must not take down the
-    # operator's entire results table.
+    # #248-fix: the old behavior raised UnknownResultStateError on the FIRST
+    # bad row, discarding every good row from the same call. The sole
+    # production caller (kiosk.relay's /state poll) is unguarded, so one
+    # malformed row used to take down the operator's entire results table.
+    # Degradation must now be per-row: good rows in the same batch still
+    # render.
     rows = project_results_table([
         _row("cap-1", "b1", "PASS"),
         _row("cap-2", "b2", "queued"),  # leaked internal job state
@@ -142,7 +146,7 @@ def test_project_results_table_bad_row_does_not_discard_good_rows_in_batch():
 
 @pytest.mark.parametrize("verdict", ["queued", None], ids=["unrecognized", "missing"])
 def test_project_results_table_bad_verdict_surfaces_as_loud_unknown_row(verdict):
-    # An unrecognized or missing verdict must not be silently
+    # #248-fix: an unrecognized or missing verdict must not be silently
     # rendered as REVIEW/red, and must not abort the batch. It gets its own
     # loud color, and the raw value is left on the row for operators/logs.
     row = _row("cap-1", "b1", verdict)
@@ -157,7 +161,7 @@ def test_project_results_table_bad_verdict_surfaces_as_loud_unknown_row(verdict)
 
 
 def test_project_results_table_unknown_state_sorts_at_or_above_error():
-    # An unknown row must sort AT OR ABOVE ERROR (never after
+    # #248-fix: an unknown row must sort AT OR ABOVE ERROR (never after
     # PENDING, and never buried at the bottom of a long table).
     rows = project_results_table([
         _row("cap-1", "b1", "PENDING"),
@@ -180,7 +184,7 @@ def test_project_results_table_logs_a_warning_naming_the_capture_id(caplog):
 
 
 def test_python_and_js_result_state_vocabularies_match():
-    # The Python projection and the browser's mirror
+    # #248-fix requirement 5: the Python projection and the browser's mirror
     # (index.html RT_STATE_RANK / rtStateRank) must agree exactly on the
     # verdict set, the sort ranks, and the unknown-row fallback rank.
     match = re.search(r"const RT_STATE_RANK = \{([^}]*)\};", _INDEX_HTML)

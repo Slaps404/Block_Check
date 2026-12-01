@@ -1,6 +1,6 @@
 """Image preparation for v2 claimed-pair verification.
 
-Load image → label mask (slide) → ROI crop → segment → post-clip → ROI check.
+Load image → ROI crop → label mask (slide) → segment → post-clip → ROI check.
 Returns PreparedSpecimen or PreparationFailure.
 
 Code map
@@ -141,35 +141,28 @@ def prepare_specimen_from_image(
     elif role == "block":
         pixel_scale = block_pixel_scale_for(img.shape[1])
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        block_window = find_cassette_window(gray, pixel_scale=pixel_scale)
-        if block_window is not None:
-            seg_bounds = expand_window_for_segmentation(block_window, img.shape[:2])
-            seg_img, origin = crop_bgr_at_bounds(img, seg_bounds)
-            rel_window = window_relative_to_crop(block_window, seg_bounds)
-            frame_area = int(img.shape[0] * img.shape[1])
-            mask_crop = _segment_with_timing(
-                seg_img,
-                role,
-                stage_timings=stage_timings,
-                block_window=rel_window,
-                block_area_reference=frame_area,
-                pixel_scale=pixel_scale,
-            )
-            mask_crop = keep_components_in_window(mask_crop, rel_window)
-            mask_crop = grow_block_mask(
-                seg_img, mask_crop, rel_window, pixel_scale=pixel_scale
-            )
-            mask = _embed_crop_mask(mask_crop, origin, img.shape[:2])
-        else:
-            mask = _segment_with_timing(
-                img,
-                role,
-                stage_timings=stage_timings,
-                block_window=None,
-                pixel_scale=pixel_scale,
-            )
-            mask = keep_components_in_window(mask, block_window)
-            mask = grow_block_mask(img, mask, block_window, pixel_scale=pixel_scale)
+        block_window = find_cassette_window(
+            gray, pixel_scale=pixel_scale, value=img.max(axis=2)
+        )
+        if block_window is None:
+            return PreparationFailure(role=role, reason="cassette window not found")
+        seg_bounds = expand_window_for_segmentation(block_window, img.shape[:2])
+        seg_img, origin = crop_bgr_at_bounds(img, seg_bounds)
+        rel_window = window_relative_to_crop(block_window, seg_bounds)
+        frame_area = int(img.shape[0] * img.shape[1])
+        mask_crop = _segment_with_timing(
+            seg_img,
+            role,
+            stage_timings=stage_timings,
+            block_window=rel_window,
+            block_area_reference=frame_area,
+            pixel_scale=pixel_scale,
+        )
+        mask_crop = keep_components_in_window(mask_crop, rel_window)
+        mask_crop = grow_block_mask(
+            seg_img, mask_crop, rel_window, pixel_scale=pixel_scale
+        )
+        mask = _embed_crop_mask(mask_crop, origin, img.shape[:2])
     else:
         return PreparationFailure(role=role, reason=f"unknown role: {role!r}")
 

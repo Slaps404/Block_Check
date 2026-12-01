@@ -704,10 +704,10 @@ class IlluminationController:
             if restore_backlight:
                 restore_error = self._backlight_preview(force=True)
             else:
-                # Not "leave it dark": fall back to the operator's last preview
-                # level. Forcing the backlight off here blinds presence/motion
-                # detection after every debug snap, disabling automatic
-                # capture until the process restarts.
+                # Not "leave it dark": fall back to whatever preview level the
+                # operator last chose. Forcing the backlight off here blinded
+                # presence/motion detection after every debug snap, which
+                # disabled automatic capture until the process restarted.
                 restore_error = self._backlight_preview()
 
         if operation_error is not None:

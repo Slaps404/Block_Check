@@ -1,4 +1,4 @@
-"""Inbound HTTP receiver and JSON-RPC dispatch for session workflow."""
+"""Inbound HTTP receiver and JSON-RPC dispatch for session workflow (#201 slice 3)."""
 from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
@@ -32,10 +32,10 @@ if TYPE_CHECKING:
 # possibly private/dunder) attribute via getattr/eval) and `_RPC_ARITY` (the
 # accepted positional-argument count per method, validated at the envelope
 # boundary so malformed requests become stable JSON 400 responses instead of
-# leaking IndexError out of a request-handler thread) are DERIVED from
+# leaking IndexError out of a request-handler thread) are now DERIVED from
 # the single declarative table in `transport.rpc_table` -- see that module's
 # docstring for the full design. `receive_capture` and `snapshot` are
-# deliberately absent from the table: they keep their explicit
+# deliberately absent from the table: they keep their existing explicit
 # `/captures` and `/status` routes and are not reachable via /rpc.
 #
 # `_BARE_DICT_TUPLE_METHODS` -- methods whose result is a tuple of plain
@@ -43,6 +43,16 @@ if TYPE_CHECKING:
 # a *bare* JSON list even when empty, because the client decodes them with
 # ``tuple(json.loads(...))`` rather than ``store_wire.loads_list`` -- is
 # likewise derived, from each op's ``bare_dict_tuple`` flag.
+
+
+def _debug_snap_meta(header: str | None) -> dict[str, str] | None:
+    """Decode the optional snap-manifest header into string fields."""
+    if not header:
+        return None
+    meta = json.loads(unquote(header))
+    if not isinstance(meta, dict):
+        raise ValueError("X-Debug-Snap-Meta must be a JSON object")
+    return {str(key): str(value) for key, value in meta.items()}
 
 
 def _serialize_rpc_result(result: object) -> str:
@@ -82,11 +92,13 @@ def _dispatch_rpc(
     whitelisted store call hit an infrastructure failure (disk I/O, a
     broken runtime invariant) where an identical retry might succeed.
 
-    `sqlite3.Error` (e.g. `OperationalError`) is caught here too:
-    uncaught, a SQL-layer defect (such as a schema migration gap) would
-    escape this method, and the stdlib request-handler thread would drop
-    the connection with no HTTP response, which no client-side
-    retry/timeout logic can recover from.
+    #269 FIX2b: `sqlite3.Error` (e.g. `OperationalError`) is caught here
+    too. Before this, neither this 500 handler nor the 400 handler above
+    caught it, so a SQL-layer defect (a legacy-schema migration gap, or any
+    future one) escaped this method entirely -- the stdlib request-handler
+    thread prints a bare traceback and drops the connection with no HTTP
+    response at all, which no client-side retry/timeout logic can recover
+    from.
     """
     try:
         size = int(handler.headers.get("Content-Length", "0"))
@@ -101,7 +113,7 @@ def _dispatch_rpc(
         # The client idempotency key (ADR 0002): optional, forwarded verbatim
         # into the four mutating methods whose ledger this activates. Absent
         # entirely (older client, or a read-only method), it stays None and
-        # the store calls below skip the ledger.
+        # every store call below behaves exactly as it did before the ledger.
         request_id = envelope.get("request_id")
         if request_id is not None and not isinstance(request_id, str):
             raise TypeError("request_id must be a string")
@@ -202,13 +214,14 @@ def _dispatch_slide_upload(
             duration_ms=metadata["duration_ms"],
             request_id=metadata.get("request_id"),
             source_token=metadata.get("source_token"),
-            # Thread the durable Hybrid scheduling-order key across the
-            # wire. Absent for ordinary slide uploads (no client currently
-            # sends a non-None priority over this route), which keeps
-            # ordinary FIFO order.
+            # #256: thread the durable Hybrid scheduling-order key across the
+            # wire. Absent for every ordinary slide upload (every pre-#256
+            # client, and every real client today -- nothing yet sends a
+            # non-None priority over this route), so this preserves today's
+            # ordinary-FIFO behavior unchanged.
             priority=metadata.get("priority"),
-            # Thread the `--profile` gate across the wire, mirroring
-            # `priority` immediately above. Absent (older clients)
+            # #258: thread the `--profile` gate across the wire, mirroring
+            # `priority` immediately above. Absent (every pre-#258 client)
             # defaults to `False`, so profiling stays opt-in by construction
             # -- nothing is collected or persisted unless a caller
             # explicitly sends `"profile": true`.
@@ -224,7 +237,7 @@ def _dispatch_slide_upload(
 def _dispatch_slide_recapture(
     store: "ProcessingStore", session_number: int, handler: BaseHTTPRequestHandler
 ) -> bytes:
-    """Receive one recapture's framed metadata + PNG bytes.
+    """#256: receive one recapture's framed metadata + PNG bytes.
 
     Shares `_dispatch_framed_upload`'s envelope with `/slides` but dispatches to
     `store.recapture_hybrid_slide` and returns the `RecaptureOutcome` wire
@@ -328,6 +341,7 @@ class LoopbackCaptureReceiver:
                             open_image=open_image,
                             label=self.headers.get("X-Debug-Snap-Label"),
                             note=unquote(self.headers.get("X-Debug-Snap-Note", "")),
+                            meta=_debug_snap_meta(self.headers.get("X-Debug-Snap-Meta")),
                         )
                         payload = json.dumps({"path": str(saved)}).encode("utf-8")
                         self.send_response(200)

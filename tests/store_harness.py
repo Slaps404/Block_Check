@@ -238,7 +238,7 @@ def _make_store(tmp_path: Path, **kwargs) -> ProcessingStore:
 
 
 # ---------------------------------------------------------------------------
-# Real-SessionWorkflow scoring helpers.
+# Real-SessionWorkflow scoring helpers (formerly in test_session_workflow).
 # ---------------------------------------------------------------------------
 
 
@@ -352,11 +352,12 @@ def _drain_to_slides(store, session):
 
 
 class _FakeResultsRowsStore:
-    """Minimal store double for ``results_status()``'s mode routing.
-
-    Implements only the methods ``SessionWorkflow.__init__`` and
-    ``results_status`` touch, and counts calls so tests can prove which
-    store method a session mode reaches."""
+    """Minimal store double for ``results_status()``'s #252 mode-routing
+    seam: only the handful of methods ``SessionWorkflow.__init__``/
+    ``results_status`` touch, so these tests don't need a full block/slide
+    capture lifecycle through a real ``ProcessingStore`` (which has no
+    ``list_hybrid_results`` yet -- that lands separately) just to prove
+    which store method gets called for which session mode."""
 
     def __init__(
         self, *, ready_rows=(), hybrid_rows=(), retrieval_rows=(),
@@ -366,11 +367,12 @@ class _FakeResultsRowsStore:
         self.ready_calls = 0
         self.hybrid_calls = 0
         self.retrieval_calls = 0
-        # Lets tests assert pause_capture/resume_capture never wait on or
-        # cancel jobs.
+        # #257: recorded, never asserted-away -- a real assertion that
+        # pause_capture/resume_capture never wait on or cancel jobs.
         self.wait_for_jobs_calls = 0
-        # Lets hybrid_profile_status tests prove list_hybrid_profile_rows
-        # was (or was not) reached.
+        # #258: recorded so hybrid_profile_status's own mode-gate/degrade
+        # tests can prove list_hybrid_profile_rows was (or was not) reached,
+        # mirroring hybrid_calls above.
         self.profile_calls = 0
         self._ready_rows = tuple(ready_rows)
         self._hybrid_rows = tuple(hybrid_rows)
@@ -410,12 +412,14 @@ class _FakeResultsRowsStore:
 
 
 def _results_workflow(tmp_path, *, session_mode, store):
-    """A ``SessionWorkflow`` wired to a fake store for results_status()
-    mode-routing tests.
-
-    ``framing_calibration`` is explicit because the fake store has no
-    ``root``. ``outbox``/``transport`` are never used here; real, harmless
-    instances stand in so the call stays type-correct."""
+    """A ``SessionWorkflow`` wired to a fake store, for #252 results_status()
+    mode-routing tests. ``framing_calibration`` is passed explicitly (rather
+    than defaulted from ``store.root``) since the fake store has no ``root``.
+    ``outbox``/``transport`` are never touched by ``results_status()`` or
+    ``SessionWorkflow.__init__`` -- real, harmless instances stand in (a real
+    ``PiOutbox`` directory and an ``HttpCaptureClient`` whose base_url is
+    never dialed) so this stays type-correct rather than passing ``None``
+    against their non-Optional parameter types."""
     identity = SessionIdentity(
         number=99,
         started_at=WORKFLOW_STARTED_AT,

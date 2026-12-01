@@ -41,6 +41,15 @@ def _artifact(tmp_path):
     return image, model_path, sidecar_path
 
 
+_QUPATH_MODELS = Path(__file__).resolve().parents[1] / "models" / "QuPath"
+
+
+def _needs_model(name):
+    """Trained classifiers live in the lab repo only; the public export has no models/."""
+    missing = not (_QUPATH_MODELS / name).exists()
+    return pytest.mark.skipif(missing, reason=f"models/QuPath/{name} not present")
+
+
 def test_block_rtrees_backend_uses_saved_artifact_and_reports_active_backend(
     tmp_path, monkeypatch
 ):
@@ -59,6 +68,7 @@ def test_block_rtrees_backend_uses_saved_artifact_and_reports_active_backend(
     assert np.count_nonzero(mask[:, 6:]) == 12 * 6
 
 
+@_needs_model("block_tissue_v001_g-wg-gm_s1-2-8_t25.json")
 def test_block_qupath_backend_loads_the_saved_classifier(monkeypatch):
     model_path = (
         Path(__file__).resolve().parents[1]
@@ -117,6 +127,7 @@ def test_block_qupath_cleanup_keeps_elongated_classifier_tissue(monkeypatch):
     assert np.count_nonzero(mask) > 0
 
 
+@_needs_model("surf_e001_rt_g-log-wd-gm_25t_4px.json")
 def test_native_qupath_import_rejects_non_identity_feature_normalization(tmp_path):
     source = (
         Path(__file__).resolve().parents[1]

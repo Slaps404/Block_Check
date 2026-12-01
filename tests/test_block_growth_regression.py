@@ -6,7 +6,10 @@ tests exercise the actual liver targets that motivated the promotion (blocks
 32/33/34) and assert on the FINAL production mask:
 
   - Large-dark-region coverage (cassette-window-scoped, 8-connected `V <= 100`
-    components >= 1500 px) is >= 95 % (coverage was ~99-100% at promotion).
+    components >= 1500 px) is >= 95 %.
+
+See `docs/mvp_tuning_log/037_topology_preserving_block_growth_diagnostic.md`
+for the original promotion numbers (coverage ~99-100%).
 
 Skips automatically when the image directory / files are missing (CI without
 the real image dataset will not fail).
@@ -44,6 +47,7 @@ def _large_value_region(
 # ---------------------------------------------------------------------------
 # Image paths
 # ---------------------------------------------------------------------------
+
 
 _IMG_DIR = Path(__file__).resolve().parent.parent / "images" / "pi_images_v3"
 

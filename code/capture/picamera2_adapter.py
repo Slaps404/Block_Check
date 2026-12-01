@@ -22,7 +22,11 @@ from capture_runtime import (
     CameraSettings,
     camera_settings_for,
 )
-from constants import CALIBRATION_MIN_BACKGROUND_LUMA
+from constants import (
+    CALIBRATION_MIN_BACKGROUND_LUMA,
+    CAMERA_FRAME_TIMEOUT_S,
+    CAMERA_STILL_TIMEOUT_S,
+)
 
 
 LOCK_FLUSH_FRAMES = 4
@@ -94,11 +98,98 @@ class Picamera2Adapter:
 
     def preview_frame(self):
         with self._lock():
-            request = self._camera.capture_request()
+            request = self._bounded_camera_call(self._camera.capture_request)
             try:
                 return request.make_array("main").copy()
             finally:
                 request.release()
+
+    def _bounded_camera_call(self, operation, *args, timeout=CAMERA_FRAME_TIMEOUT_S, **kwargs):
+        """Cancel a starved driver job before recovery tries to stop the camera."""
+        try:
+            return operation(*args, wait=timeout, **kwargs)
+        except TimeoutError:
+            # A timed-out Picamera2 wait leaves its job queued. That job can
+            # block stop() behind it, or write a rejected still after reconnect.
+            self._camera.cancel_all_and_flush()
+            raise
+
+    def restart_preview(self):
+        """Reopen a failed device and restore the active preview controls."""
+        from picamera2 import Picamera2
+
+        with self._lock():
+            camera = self._camera
+            self._camera = None
+            if camera is not None:
+                try:
+                    if self._started:
+                        camera.stop()
+                except Exception:
+                    pass  # Disconnected hardware may reject stop and close.
+                try:
+                    camera.close()
+                except Exception:
+                    pass
+            self._started = False
+            self._camera = Picamera2()
+            self._camera.configure(self._preview_config)
+            self._camera.start()
+            self._started = True
+
+    def recovery_state(self):
+        """Portable controls only, never native camera/manager/buffer objects."""
+        with self._lock():
+            preview = None
+            if self._preview_config is not None:
+                preview = {
+                    "size": tuple(self._preview_config["main"]["size"]),
+                    "controls": {
+                        key: value for key, value in self._preview_config["controls"].items()
+                        if key != "NoiseReductionMode"
+                    },
+                }
+            return {
+                "preview": preview,
+                "locked_by_mode": dict(self._locked_by_mode),
+                "active_mode": self._active_mode,
+                "role_settings": dict(getattr(self, "role_settings", {})),
+                "led_only_blocks": getattr(self, "led_only_blocks", False),
+                "noise_floor": getattr(self, "block_presence_noise_floor", 8.0),
+            }
+
+    def restore_recovery_state(self, state):
+        """Rebuild a preview in a fresh process without recalibrating the tray."""
+        with self._lock():
+            self._locked_by_mode = dict(state["locked_by_mode"])
+            self._active_mode = state["active_mode"]
+            self.role_settings = dict(state["role_settings"])
+            self.led_only_blocks = state["led_only_blocks"]
+            self.block_presence_noise_floor = state["noise_floor"]
+            preview = state["preview"]
+            if preview is not None:
+                self._start_preview_locked(
+                    settings=self._settings_for(self._active_mode or "block"),
+                    size=preview["size"], fps=preview["controls"]["FrameRate"],
+                )
+                self._preview_config["controls"].update(preview["controls"])
+                self._camera.set_controls(preview["controls"])
+
+    def set_preview_settings(self, settings: CameraSettings) -> None:
+        """Apply an allowed camera edit to preview and its resume configuration.
+
+        The runtime permits this only before calibration or while rebuilding
+        the empty-field baseline. The previous calibration lock is now stale.
+        """
+        with self._lock():
+            if self._active_mode is not None:
+                self._locked_by_mode.pop(self._active_mode, None)
+                self._active_mode = None
+            controls = self._controls(settings)
+            if self._preview_config is not None:
+                self._preview_config.setdefault("controls", {}).update(controls)
+            if self._started:
+                self._camera.set_controls(controls)
 
     def set_preview_exposure(self, exposure_us: int) -> None:
         """Change only the exposure of the running preview stream."""
@@ -121,8 +212,9 @@ class Picamera2Adapter:
                 controls=controls,
                 buffer_count=2,
             )
-            self._camera.switch_mode_and_capture_file(
-                still_config, str(path), format="png"
+            self._bounded_camera_call(
+                self._camera.switch_mode_and_capture_file,
+                still_config, str(path), format="png", timeout=CAMERA_STILL_TIMEOUT_S,
             )
             if self._active_mode is not None:
                 self._camera.set_controls(self._locked_controls_dict())
@@ -136,6 +228,8 @@ class Picamera2Adapter:
 
     def close(self):
         with self._lock():
+            if self._camera is None:
+                return
             if self._started:
                 self._camera.stop()
                 self._started = False
@@ -155,7 +249,7 @@ class Picamera2Adapter:
                 self._camera.set_controls(self._controls(settings))
                 self._discard_metadata(LOCK_FLUSH_FRAMES)
                 verification = tuple(
-                    self._camera.capture_metadata()
+                    self._bounded_camera_call(self._camera.capture_metadata)
                     for _ in range(LOCK_VERIFY_FRAMES)
                 )
                 self._verify_lock(mode, locked, verification)
@@ -310,7 +404,7 @@ class Picamera2Adapter:
 
     def _discard_metadata(self, count):
         for _ in range(count):
-            self._camera.capture_metadata()
+            self._bounded_camera_call(self._camera.capture_metadata)
 
     @staticmethod
     def _cv(samples, key):

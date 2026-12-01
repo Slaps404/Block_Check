@@ -4,24 +4,29 @@
 <meta charset="utf-8">
 <title>Snap mode</title>
 <style>
-  /* Simple capture: live preview, Enter = one debug still via the `snap_quiet` verb. */
-  body { margin: 0; background: #111; color: #eee; font: 20px/1.4 system-ui, sans-serif; }
-  .wrap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 16px; }
-  .top { display: flex; width: 100%; max-width: 1200px; justify-content: space-between; align-items: center; }
-  .top a { color: #eee; border: 1px solid #888; border-radius: 6px; padding: 8px 20px; text-decoration: none; font-weight: 700; }
-  #preview { max-width: 1200px; width: 100%; max-height: 62vh; object-fit: contain; background: #000; border: 1px solid #444; }
-  .row { display: flex; gap: 12px; width: 100%; max-width: 1200px; }
-  input, textarea { font: 18px/1.3 inherit; border-radius: 6px; border: 1px solid #888; padding: 8px 12px; background: #222; color: #eee; }
-  #block-id { width: 220px; }
-  #note { flex: 1; resize: vertical; min-height: 44px; }
-  #status { min-height: 1.4em; font-weight: 700; }
+  /* Simple capture: live preview, Enter = one debug still (logs pi_captures/manifest.csv). */
+  /* One screen, no scroll: the preview takes whatever height the controls leave. */
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; overflow: hidden; background: #111; color: #eee; font: 18px/1.3 system-ui, sans-serif; }
+  .wrap { display: flex; flex-direction: column; gap: 8px; height: 100vh; padding: 8px 12px; }
+  .top { display: flex; gap: 12px; justify-content: space-between; align-items: center; }
+  .top a { color: #eee; border: 1px solid #888; border-radius: 6px; padding: 4px 16px; text-decoration: none; font-weight: 700; }
+  #preview { flex: 1 1 auto; min-height: 0; width: 100%; object-fit: contain; background: #000; border: 1px solid #444; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  input, textarea, select { font: 17px/1.3 inherit; border-radius: 6px; border: 1px solid #888; padding: 6px 10px; background: #222; color: #eee; }
+  #block-id { width: 200px; }
+  #tissue, #light-angle, #camera-angle { width: 170px; }
+  #note { flex: 1; min-width: 200px; resize: none; height: 64px; }
+  #status { flex: 1; text-align: center; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #status.ok { color: #6c6; } #status.err { color: #e66; } #status.busy { color: #fc6; }
-  .hint { color: #888; font-size: 16px; }
-  #snap-btn { width: 100%; max-width: 1200px; padding: 24px; font: 800 48px system-ui, sans-serif;
+  .hint { color: #888; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #snap-btn { width: 220px; height: 64px; font: 800 36px system-ui, sans-serif;
               color: #111; background: #6c6; border: 0; border-radius: 10px; cursor: pointer; }
   #snap-btn:disabled { background: #555; }
-  .toggle { font-size: 20px; cursor: pointer; }
-  .toggle input { width: 22px; height: 22px; vertical-align: middle; }
+  .toggle { cursor: pointer; white-space: nowrap; }
+  .toggle input { width: 20px; height: 20px; vertical-align: middle; }
+  #checkerboard-btn { font: inherit; height: 64px; padding: 0 14px; cursor: pointer; }
 </style>
 </head>
 <body>
@@ -29,18 +34,35 @@
   <div class="top">
     <a href="/">BACK</a>
     <div id="status">Ready</div>
-    <div class="hint">ENTER = capture</div>
   </div>
   <img id="preview" alt="live preview">
   <div class="row">
     <input id="block-id" placeholder="Block ID (optional, scan)">
-    <textarea id="note" rows="2" maxlength="500" autofocus placeholder="Optional note (saved with the snap)"></textarea>
+    <input id="tissue" list="tissue-list" placeholder="Tissue">
+    <datalist id="tissue-list"></datalist>
+    <input id="camera-angle" inputmode="decimal" aria-label="Camera angle (optional)" placeholder="Camera angle (deg, optional)">
+    <select id="light-angle" aria-label="Light theta (optional)">
+      <option value="">Light theta (optional)</option>
+      <option value="8">8°</option>
+      <option value="15">15°</option>
+      <option value="25">25°</option>
+      <option value="full">Full</option>
+    </select>
+    <select id="capture-light" aria-label="Capture light" title="Light used during capture; preview lighting returns after">
+      <option value="led">LED (coax)</option>
+      <option value="backlight">Backlight</option>
+      <option value="neutral">Neutral / oblique</option>
+      <option value="current">Current lights</option>
+    </select>
+    <label class="toggle"><input type="checkbox" id="deskew-toggle"> Deskewed copy</label>
   </div>
-  <label class="toggle"><input type="checkbox" id="deskew-toggle"> Also save deskewed copy</label>
-  <button id="snap-btn">SNAP</button>
-  <div class="hint">Type a note, press ENTER (or tap SNAP). Scanning fills Block ID. Both clear after each capture.</div>
-</div>
-<script>
+  <div class="row">
+    <textarea id="note" rows="2" maxlength="500" autofocus placeholder="Optional note (saved with the snap)"></textarea>
+    <button id="checkerboard-btn" title="Enter camera angle, place the flat 4 mm checkerboard at tissue height, keep at least 8 by 6 inner intersections visible. Recapture after moving the camera, lens, or stage.">Capture checkerboard</button>
+    <button id="snap-btn">SNAP</button>
+  </div>
+  <div class="hint">ENTER or SNAP captures. Scan fills Block ID; ID and note clear after each snap. Checkerboard: flat 4 mm board at tissue height, camera angle set (hover for details).</div>
+</div><script>
   "use strict";
   const $ = (id) => document.getElementById(id);
   let tick = 0;
@@ -50,30 +72,43 @@
   setInterval(() => { tick += 1; $("preview").src = "/preview-frame?t=" + tick; }, 250);
 
   function setStatus(text, cls) { $("status").textContent = text; $("status").className = cls || ""; }
-
-  async function snap() {
+  async function snap(checkerboard = false) {
     if (busy) return;
+    const cameraAngle = $("camera-angle").value.trim();
+    if (checkerboard && (!cameraAngle || !Number.isFinite(Number(cameraAngle)))) {
+      setStatus("Enter a numeric camera angle first", "err");
+      return;
+    }
     busy = true;
     $("snap-btn").disabled = true;
-    setStatus("Capturing…", "busy");
+    $("checkerboard-btn").disabled = true;
+    setStatus(checkerboard ? "Capturing checkerboard…" : "Capturing…", "busy");
     const blockId = $("block-id").value.trim();
     const note = $("note").value.trim();
-    const text = [blockId && ("block " + blockId), note].filter(Boolean).join(" | ");
+    const tissue = $("tissue").value.trim();
+    const angle = $("light-angle").value.trim();
+    const action = checkerboard ? "checkerboard" : ($("deskew-toggle").checked ? "deskew_angles" : "snap_angles");
+    const fields = checkerboard ? [cameraAngle] : [blockId, tissue, angle, cameraAngle, note];
+    const light = $("capture-light").value;
     try {
       const resp = await fetch("/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         // Toggle on: raw + deskewed pair via the deskew verb; off: one plain still.
+        // Angle labels do not control the physical lights or camera.
         body: JSON.stringify({
-          name: $("deskew-toggle").checked ? "deskew_quiet" : "snap_quiet",
-          args: text ? [text] : [],
+          name: light === "current" ? action : "snap_lit",
+          args: light === "current" ? fields : [light, action, ...fields],
         }),
       });
       const body = await resp.json();
       if (body.ok) {
         setStatus(body.result, "ok");
-        $("block-id").value = "";
-        $("note").value = "";
+        if (!checkerboard) {
+          rememberTissue(tissue);
+          $("block-id").value = "";
+          $("note").value = "";
+        }
       }
       else setStatus("Failed: " + (body.error || resp.status), "err");
     } catch (err) {
@@ -81,10 +116,12 @@
     } finally {
       busy = false;
       $("snap-btn").disabled = false;
+      $("checkerboard-btn").disabled = false;
     }
   }
 
   $("snap-btn").addEventListener("click", () => snap());
+  $("checkerboard-btn").addEventListener("click", () => snap(true));
 
   // Enter always captures; a scanner burst (fast keys + Enter) fills Block ID instead.
   const SCAN_GAP_MS = 30;     // scanner keys arrive faster than human typing
@@ -106,7 +143,12 @@
 
   document.addEventListener("keydown", (e) => {
     const now = performance.now();
+    if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === "Tab" || e.key === "Escape") { burst = ""; return; }
     if (e.key === "Enter") {
+      // Keep native activation for buttons, links, selects and checkboxes.
+      if (["BUTTON", "A", "SELECT"].includes(e.target.tagName)
+          || e.target.type === "checkbox" || e.shiftKey) { burst = ""; return; }
       e.preventDefault();
       const isScan = burst.length >= SCAN_MIN_CHARS && now - lastKeyAt < 100;
       if (isScan) {
@@ -133,6 +175,41 @@
     try { localStorage.setItem("snapDeskew", e.target.checked ? "1" : "0"); } catch (err) {}
     focusNote();
   });
+  // Tissue and angles stick between snaps; typed tissues join the dropdown.
+  function load(key, fallback) {
+    try { const v = localStorage.getItem(key); return v === null ? fallback : v; } catch (e) { return fallback; }
+  }
+  function save(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
+  $("capture-light").value = ["led", "backlight", "neutral", "current"].includes(load("snapLight", "led")) ? load("snapLight", "led") : "led";
+  $("capture-light").addEventListener("change", (e) => save("snapLight", e.target.value));
+  let tissues = [];
+  try { tissues = JSON.parse(load("snapTissues", "[]")); } catch (e) {}
+  function renderTissues() {
+    $("tissue-list").replaceChildren(...tissues.map((t) => {
+      const opt = document.createElement("option");
+      opt.value = t;
+      return opt;
+    }));
+  }
+  function rememberTissue(t) {
+    if (!t || tissues.some((x) => x.toLowerCase() === t.toLowerCase())) return;
+    tissues.push(t);
+    tissues.sort();
+    save("snapTissues", JSON.stringify(tissues));
+    renderTissues();
+  }
+  renderTissues();
+  $("tissue").value = load("snapTissue", "");
+  $("camera-angle").value = load("snapCameraAngle", "");
+  $("camera-angle").addEventListener("input", (e) => save("snapCameraAngle", e.target.value));
+  for (const [id, key] of [["light-angle", "snapAngle"]]) {
+    const select = $(id);
+    const saved = load(key, "");
+    select.value = Array.from(select.options).some((opt) => opt.value === saved) ? saved : "";
+    select.addEventListener("change", (e) => save(key, e.target.value));
+  }
+  $("tissue").addEventListener("input", (e) => save("snapTissue", e.target.value));
+  $("tissue").addEventListener("change", (e) => rememberTissue(e.target.value.trim()));
   focusNote();
 </script>
 </body>

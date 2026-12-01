@@ -70,7 +70,7 @@ def patch_main_dependencies(monkeypatch, *, durable_session_mode: str | None = N
     ``"runtime"`` (PiCaptureRuntime kwargs) as main() reaches them. The
     runtime fake takes ``**kwargs`` so new constructor kwargs never break it.
     ``durable_session_mode=None`` leaves the faked session without a
-    ``session_mode`` attribute, which main()'s session-mode guard treats as "skip".
+    ``session_mode`` attribute, which main()'s #269 guard treats as "skip".
     """
     from app import pi_session
 
@@ -104,9 +104,9 @@ def patch_main_dependencies(monkeypatch, *, durable_session_mode: str | None = N
     def _runtime_init(self, workflow, camera, **kwargs):
         captured["runtime"] = kwargs
 
-    import picamera2_adapter  # noqa: WPS433 -- delayed import target in main()
+    import camera_process  # noqa: WPS433 -- delayed import target in main()
 
-    monkeypatch.setattr(picamera2_adapter, "Picamera2Adapter", _Camera)
+    monkeypatch.setattr(camera_process, "ProcessCameraAdapter", _Camera)
     monkeypatch.setattr(pi_session, "RemoteProcessingStore", lambda _url: _Store())
     monkeypatch.setattr(pi_session, "HttpCaptureClient", lambda _url: object())
     monkeypatch.setattr(pi_session, "PiOutbox", lambda _root: object())
@@ -123,10 +123,10 @@ def patch_main_dependencies(monkeypatch, *, durable_session_mode: str | None = N
 
 
 def valid_synthetic_hybrid_config_payload() -> dict:
-    """A config built from the loader's own catalog and hash helper.
+    """A handoff built from the loader's own catalog and hash helper.
 
-    "Valid" means "the loader's own rules are satisfied", not a hand-picked
-    expected value.
+    #245/#242: no curated handoff exists yet, so "valid" means "the loader's
+    own rules are satisfied", not a hand-picked expected value.
     """
     from retrieval.hybrid_configuration import (
         HYBRID_CONFIGURATION_SCHEMA_VERSION,

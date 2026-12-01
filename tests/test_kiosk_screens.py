@@ -49,8 +49,8 @@ def test_router_emits_no_id_outside_the_catalog():
         returned.add(router.PROCESSING)
     if "return HOLD_STILL" in source:
         returned.add(router.HOLD_STILL)
-    # Drop capture-mode literals from ternary conditions; keep unknown ids.
-    literal_ids = returned - {"slide", "block"}
+    # Drop state-key literals from ternary conditions; keep unknown ids.
+    literal_ids = returned - {"slide", "block", "engaged"}
     # Every screen id literal the router returns is catalogued.
     assert literal_ids <= set(CATALOG["screens"].keys())
     # And the router genuinely reaches the full live router-id set.
@@ -168,7 +168,7 @@ def test_between_orders_offers_start_results_and_session_exit_actions():
     assert start["action"] == "dispatch" and start["verb"] == "start_work_order"
     end = labels["END SESSION"]
     assert end["action"] == "dispatch" and end["verb"] == "end_session"
-    # VIEW RESULTS stays a pure client guard, never a dispatch.
+    # #155/#257: VIEW RESULTS stays a pure client guard, never a dispatch.
     view = labels["VIEW RESULTS"]
     assert view["action"] == "guard"
     assert view["target"] == "view_results_guard"
@@ -209,7 +209,7 @@ def test_work_order_finish_is_available_after_blocks_on_the_slide_screen():
     slide_labels = {
         button["label"]: button for button in slide_entry["buttons"]
     }
-    # VIEW RESULTS joins FINISH WORK ORDER on this screen.
+    # #257: VIEW RESULTS joins FINISH WORK ORDER on this screen.
     assert set(slide_labels) == {"FINISH WORK ORDER", "VIEW RESULTS"}
     finish_wo = slide_labels["FINISH WORK ORDER"]
     assert finish_wo["action"] == "dispatch"
@@ -225,7 +225,7 @@ def test_scan_block_screens_offer_recalibrate(screen_id):
 
 
 def test_fallback_catalog_matches_every_server_rendered_entry():
-    """Every offline screen matches the server's rendered fields."""
+    """#200: every offline screen matches the server's rendered fields."""
     html = _index_html_source()
     match = re.search(
         r"const FALLBACK_CATALOG = (?P<catalog>\{.*?\});\n\n  let catalog",
@@ -251,7 +251,7 @@ def test_fallback_catalog_matches_every_server_rendered_entry():
 
 
 def test_hybrid_mode_slide_capture_renders_view_results_button():
-    """The open slide-capture screen's entry point actually RENDERS
+    """#257: the open slide-capture screen's entry point actually RENDERS
     for a real Hybrid state (routes through select_screen, not just a
     literal catalog lookup), and its verb is a `dispatch` (a real side
     effect: pause_capture), never a `guard`/`back` no-op."""
@@ -292,14 +292,17 @@ def _index_html_source() -> str:
 
 
 def test_finish_blocks_dispatch_clears_the_guard_latch_client_side():
-    """The guard-latch loop trap. Screen 10 (Finish Block Capture?) shows
-    only while `finish_blocks_guard` is true AND the router is idle on
-    phase=='blocks' (see router.select_screen). A Hybrid <2-usable-blocks
-    bounce returns phase to 'blocks', so a guard left true by the dispatch
-    would route straight back to screen 10 and loop forever.
+    """#250 review F1(c): the guard-latch loop trap. Screen 10 (Finish Block
+    Capture?) shows only while `finish_blocks_guard` is true AND the router
+    is idle on phase=='blocks' (see router.select_screen). Before the fix,
+    ONLY the "back" action ever cleared the flag -- dispatching the actual
+    FINISH BLOCKS verb on screen 10 left it true. A Hybrid <2-usable-blocks
+    bounce returns phase to 'blocks', so the guard being stuck true routed
+    straight back to screen 10 with no explanation, and every re-tap
+    re-drained and re-bounced forever with GO BACK the only escape.
 
-    Checked textually (no JS test harness in this repo): the "dispatch" case
-    must clear `finish_blocks_guard` when the dispatched
+    Regression-proofs the fix textually (no JS test harness in this repo):
+    the "dispatch" case must clear `finish_blocks_guard` when the dispatched
     verb is "finish_blocks", so the operator always lands back on live block
     capture (or advances into the drain) rather than a re-latched confirm
     modal.
@@ -314,7 +317,7 @@ def test_finish_blocks_dispatch_clears_the_guard_latch_client_side():
 
 
 def test_view_results_dispatch_pauses_capture_and_opens_results_client_side():
-    """Tapping VIEW RESULTS on the open slide-capture screen must, in
+    """#257: tapping VIEW RESULTS on the open slide-capture screen must, in
     ONE tap, (a) dispatch pause_capture (the real server-side side effect --
     the router itself makes no side effects) and (b) set the client-owned
     view_results_guard flag so the next poll routes to results_table.
@@ -330,7 +333,7 @@ def test_view_results_dispatch_pauses_capture_and_opens_results_client_side():
 
 
 def test_go_back_from_results_resumes_capture_only_when_this_client_paused_it():
-    """GO BACK from Results must dispatch resume_capture when THIS
+    """#257: GO BACK from Results must dispatch resume_capture when THIS
     client is the one that paused capture (the open slide-capture entry
     point) -- and must be conditioned on that local flag, not fire
     unconditionally, so Open Retrieval's between_orders VIEW RESULTS/GO BACK
@@ -348,7 +351,7 @@ def test_go_back_from_results_resumes_capture_only_when_this_client_paused_it():
 
 
 def test_hybrid_pool_bounce_message_is_rendered_not_just_used_as_a_dedupe_key():
-    """The bounce reason must be RENDERED on screen 06, not
+    """#250 review F1: the bounce reason must be RENDERED on screen 06, not
     merely carried as a dedupe key the way `last_event` is used for the
     duplicate-scan flash (`handleDuplicate`)."""
     html = _index_html_source()

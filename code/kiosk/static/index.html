@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <!--
-  Generic kiosk renderer (ADR 0004). One data-driven screen painter that
+  119b generic kiosk renderer (ADR 0004). One data-driven screen painter that
   can render EVERY screen from GET /catalog, keyed by the routed `screen` id in
-  GET /state.
+  GET /state. Replaces the 119a single hard-coded screen 06.
 
   The look is ported verbatim from the DesignSync wireframe
   (docs/kiosk/design_source/*.dc.html, distilled in docs/kiosk/design_spec.md):
@@ -12,7 +12,7 @@
   1920x1080 stage transform-scaled to fit the touchscreen -- every px is the
   design's own value, so proportions match the mock exactly at any resolution.
 
-  Contract (frozen):
+  Contract (frozen, issue 119):
     * GET /catalog -> { "screens": { "<id>": {headline, sub, sub2?, variant, bg,
       progress_bar, status_bar, buttons[], special} } }. Pure static data;
       fetched once at boot and cached. A copy is embedded below as the offline
@@ -72,7 +72,7 @@
     --bar-border: #222222;
     --bar-fill: #111111;
 
-    /* Results screen (ADR 0010 open-retrieval results). A small, screen-
+    /* Results screen (#232, ADR 0010 open-retrieval results). A small, screen-
        local token set ported verbatim from the finished redesign mock so the
        grouped results table matches it pixel-for-pixel on the 1920x1080 stage
        WITHOUT re-tinting the shared verdict colours other screens use (the
@@ -87,13 +87,17 @@
     --rt-faint: #9a9a9a;
     --rt-pass: #16834a;
     --rt-review: #c93535;
-    /* ERROR (system/artifact failure, amber) and PENDING (still
+    /* #248: ERROR (system/artifact failure, amber) and PENDING (still
        scoring, gray) join PASS/REVIEW as the four operator-visible row
        states (CONTEXT.md "Hybrid Result State"). --rt-unknown is not one of
        the four -- it is the loud, distinct fallback for a state this table
-       does not recognize. --rt-error #9a6700 (hue ~40°, GitHub Primer's
-       accessible "attention" amber) reads as genuine amber, not brown, and
-       still clears 4.5:1 contrast against white text. */
+       does not recognize, replacing the old silent REVIEW/red default.
+       #248-fix: --rt-error was #a35b00, a dark bronze (hue ~34°) that reads
+       as brown rather than amber even though it clears 4.5:1 contrast
+       against white text. #9a6700 (hue ~40°, GitHub Primer's accessible
+       "attention" amber token -- the same white-on-solid-badge use case as
+       this table's loud states) reads as genuine amber and still clears
+       4.5:1 against white. */
     --rt-error: #9a6700;
     --rt-pending: #6b6b6b;
     --rt-unknown: #7b2fb5;
@@ -197,7 +201,7 @@
     border: 1px dashed var(--text-disabled); padding: 18px 30px;
     border-radius: 16px;
   }
-  /* ---- results screen ------------------------------------------------
+  /* ---- results screen (#232) ------------------------------------------
      Ported from the redesign mock. The table variant repurposes the shared
      .content zone into a full-bleed, left-aligned scroll column: the "Results"
      title + session line live INSIDE the scroll area (#results-table) so they
@@ -279,7 +283,7 @@
     align-items: center; cursor: pointer; padding: 4px 0; min-height: 116px;
   }
   .rt-row:focus-visible { outline: 3px solid #6ea8ff; outline-offset: -3px; }
-  /* Four operator-visible row states (ERROR/REVIEW/PASS/PENDING) plus
+  /* #248: four operator-visible row states (ERROR/REVIEW/PASS/PENDING) plus
      rt-unknown, the loud fallback for a state this table does not
      recognize -- see rtStateClass. Same accent-bar/tint pattern for all. */
   .rt-row.rt-review::before, .rt-row.rt-pass::before,
@@ -375,7 +379,7 @@
     border-color: color-mix(in srgb, var(--rt-pending) 20%, transparent);
   }
   /* Loud, not disguised as REVIEW/red: a distinct color for any verdict
-     outside the four known states (should never happen). */
+     outside the four known states (should never happen -- #248). */
   .rt-cap.rt-unknown {
     color: #ffffff;
     background: var(--rt-unknown);
@@ -449,7 +453,7 @@
   }
   .btn-lg { font-size: 48px; padding: 30px 56px; }  /* screen 02 primary */
   .btn-sm { font-size: 32px; padding: 22px 42px; }  /* screen 02 secondary */
-  /* Disabled = a briefly-debounced command button OR the no-op START
+  /* Disabled = a briefly-debounced command button (WS-D) OR the no-op START
      NEW SESSION affordance (no in-process new-session path). */
   .btn:disabled { opacity: .4; cursor: not-allowed; }
   /* Screen 02 START NEW SESSION (btn-sm) keeps its no-op guard (still disabled,
@@ -521,7 +525,7 @@
     bottom: 18%;
   }
 
-  /* Shared camera <img> slot (capture_review). Same JS shrink path. */
+  /* Shared camera <img> slot — capture_review (#137). Same JS shrink path. */
   .kiosk-image-frame {
     position: relative;
     flex: 0 1 auto;
@@ -572,7 +576,7 @@
   .overlay .headline { color: var(--text); }
   .overlay .sub { color: var(--text-body); }
 
-  /* Offline banner (design_spec §22): amber non-blocking banner layered
+  /* WS-A offline banner (design_spec §22): amber non-blocking banner layered
      OVER the frozen last screen when state.online === false. Static copy; it
      does NOT tear down the underlying screen (render returns early, leaving the
      last painted screen intact beneath). */
@@ -584,7 +588,7 @@
   }
   .offline-banner.show { display: block; }
 
-  /* THIRD layer -- a non-interrupting Hybrid attention banner, same
+  /* #256: THIRD layer -- a non-interrupting Hybrid attention banner, same
      shape as .offline-banner immediately above (layered OVER whatever
      screen is active; does NOT tear it down). Explicitly NOT the
      screen-18 duplicate-scan overlay (a full-screen takeover). Tapping it
@@ -597,7 +601,7 @@
   }
   .attention-banner.show { display: block; }
 
-  /* --profile-only Hybrid queue/timing panel. Same layered-overlay
+  /* #258: --profile-only Hybrid queue/timing panel. Same layered-overlay
      shape as .attention-banner above (never torn down by whatever screen is
      active beneath it) but bottom-anchored so it never collides with the
      attention banner or status bar. Only ever added to the DOM's content
@@ -627,6 +631,9 @@
     font: 12px/1.4 monospace; color: #888; opacity: .8;
   }
   .dev-bar input { font: 12px monospace; padding: 2px 6px; }
+
+  :focus-visible { outline: 4px solid #6ea8ff; outline-offset: 4px; }
+  .keypad-display { width: 560px; color: var(--text); background: var(--surface); }
 
   /* Optional operator note on Review Capture; sent with ACCEPT. */
   .review-note {
@@ -729,7 +736,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z"/></svg>
         </button>
         <div class="offline-banner" id="offline-banner">Processing computer offline</div>
-        <div class="attention-banner" id="attention-banner"></div>
+        <button class="attention-banner" id="attention-banner" type="button"></button>
         <div class="profile-panel" id="profile-panel"></div>
         <div class="status-bar" id="status-bar"></div>
 
@@ -814,10 +821,10 @@
   const $ = (id) => document.getElementById(id);
 
   // ---- embedded catalog (offline fallback) -----------------------------
-  // Verbatim copy of the frozen catalog contract, keyed by screen id. GET /catalog
+  // Verbatim copy of the frozen 119 contract, keyed by screen id. GET /catalog
   // (kiosk.screens.CATALOG) supersedes this once fetched; the copy keeps the
   // renderer working before that route exists. "Scan Block" (screen 06) is the
-  // string the E2E server test asserts is served.
+  // string the 119a E2E server test asserts is served.
   const FALLBACK_CATALOG = { screens: {
     "led_calibration_place": {"headline":"Check LED Placement Detection","sub":"Place a test block, then withdraw your hand. No photo is saved.","variant":"place","bg":"default","progress_bar":false,"status_bar":false,"buttons":[]},
     "led_calibration_remove": {"headline":"Remove Test Block","sub":"Clear the tray to finish the LED detection check.","variant":"place","bg":"default","progress_bar":false,"status_bar":false,"buttons":[]},
@@ -991,7 +998,7 @@
     return (tpl || "").replace(/\{([^}]+)\}/g, (_, expr) => resolvePath(expr, state));
   }
 
-  // The five Hybrid worker stages, in pipeline order -- mirrors
+  // #258: the five Hybrid worker stages, in pipeline order -- mirrors
   // `session.profile_report.PROFILE_STAGE_ORDER` (the Python name authority
   // this client cannot import directly). Display-label-only; not a second
   // source of the underlying numbers, which all come from
@@ -1078,9 +1085,9 @@
 
   // ---- status-bar text: mode picks BLOCK/SLIDE wording ------------------
   // Built from live state, so one catalog `status_bar` flag drives both phases.
-  // work_order is deliberately deferred so it stays an em-dash; the WO slot is
-  // kept as the future seam. `remaining` is projected by the relay but still
-  // falls back to an em-dash when absent (bare workflow).
+  // work_order is deliberately deferred (119c WS-F) so it stays an em-dash; the
+  // WO slot is kept as the future seam. `remaining` is projected by the relay
+  // (WS-C) but still falls back to an em-dash when absent (bare workflow).
   function statusText(state) {
     const wo = state.work_order || "—";
     const mode = state.capture_mode || (state.phase === "slides" ? "slide" : "block");
@@ -1137,7 +1144,7 @@
   }
   function hideOverlay() { $("overlay").classList.remove("show"); }
 
-  // ---- shared <img> render path (review still; boot preview) -------------
+  // ---- shared <img> render path (#137 review still; #139 boot preview) ----
   // Layout is done in JS (not CSS object-fit): size a true 4:3 border box,
   // then set the <img> pixel size to natural*scale so the FULL frame is
   // visible and shrunk — never clipped by the border.
@@ -1311,7 +1318,7 @@
       return;
     }
 
-    // THIRD layer, same shape as the offline banner above -- toggled
+    // #256: THIRD layer, same shape as the offline banner above -- toggled
     // purely off state.attention, layered over whatever screen paints
     // below, never torn down by it.
     const attentionBanner = $("attention-banner");
@@ -1320,7 +1327,7 @@
       attentionBanner.textContent = state.attention.message || "Slide needs attention";
     }
 
-    // --profile-only Hybrid queue/timing panel, same layered shape as
+    // #258: --profile-only Hybrid queue/timing panel, same layered shape as
     // the attention banner above. `state.profile` is entirely ABSENT (not
     // merely falsy) whenever the launch flag is off -- see
     // KioskRelay._profile_fields -- so hiding on its absence here is a
@@ -1411,7 +1418,7 @@
       );  // block-id line is 38px
     }
 
-    // still-image variant (capture_review; reused by boot preview)
+    // still-image variant (capture_review; reused by boot preview in #139)
     applyKioskImage(
       $("kiosk-image-frame"),
       $("kiosk-image"),
@@ -1498,15 +1505,15 @@
     }
   }
 
-  // ---- results screen: grouped, expandable results table ----------------
+  // ---- results screen (#232): grouped, expandable results table ---------
   // Rebuilt from the redesign mock. `rows` is project_results_table's output
   // (ERROR/REVIEW/PASS/PENDING-ordered, each row carrying work_order /
-  // block_id / verdict / claim_reason / color / capture_id). We
+  // block_id / verdict / claim_reason / color / capture_id -- #248). We
   // RE-group it by work_order into one section per WO, same order WITHIN
   // each section, then render a chevron-expandable row per slide. The
   // reason + the reserved thumbnail/metadata seam live in each row's
   // dropdown; real thumbnails and candidate ranking Evidence thumbs load
-  // from row.evidence; display tiles load on expand.
+  // from row.evidence; display tiles load on expand (#236).
   //
   // Poll-safe: render() calls this on every /state poll (~750ms). We
   // fingerprint the rows and SKIP the rebuild when they are unchanged, so the
@@ -1519,14 +1526,15 @@
   const RT_ICON_PASS = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12.2l2.6 2.6L16 9"/></svg>';
   const RT_ICON_REVIEW = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5"/><path d="M12 16.2h.01"/></svg>';
 
-  // The four operator-visible row states (CONTEXT.md "Hybrid Result
+  // #248: the four operator-visible row states (CONTEXT.md "Hybrid Result
   // State"), mirroring kiosk.results_table's _COLOR_BY_VERDICT /
   // _SORT_RANK_BY_VERDICT. Explicit lookups, not a binary PASS/REVIEW
   // ternary, so an unrecognized verdict falls through to a distinct
-  // "rt-unknown" bucket instead of being silently disguised as REVIEW/red.
+  // "rt-unknown" bucket instead of being silently disguised as REVIEW/red
+  // (the bug #248 fixed).
   const RT_STATE_COLOR = { ERROR: "rt-error", REVIEW: "rt-review", PASS: "rt-pass", PENDING: "rt-pending" };
   const RT_STATE_RANK = { ERROR: 0, REVIEW: 1, PASS: 2, PENDING: 3 };
-  // The unknown-row fallback must sort AT OR ABOVE ERROR (never
+  // #248-fix: the unknown-row fallback must sort AT OR ABOVE ERROR (never
   // after PENDING) so a leaked internal state can never hide at the bottom
   // of a long table. Mirrors kiosk.results_table._UNKNOWN_SORT_RANK.
   const RT_UNKNOWN_RANK = -1;
@@ -1550,7 +1558,7 @@
   function rtGroupByWorkOrder(rows) {
     // First-seen order of work orders; ERROR/REVIEW/PASS/PENDING order
     // within each (the input is already in that order globally, so a
-    // stable partition keeps it).
+    // stable partition keeps it -- #248).
     const groups = new Map();
     for (const row of rows) {
       const wo = row.work_order == null ? "" : String(row.work_order);
@@ -1580,7 +1588,7 @@
     const icon = RT_SHOW_CAP_ICONS
       ? (verdict === "PASS" ? RT_ICON_PASS : verdict === "REVIEW" ? RT_ICON_REVIEW : "")
       : "";
-    // No silent default to "REVIEW" -- an unrecognized verdict shows
+    // #248: no silent default to "REVIEW" -- an unrecognized verdict shows
     // its own (unexpected) text, loud rather than disguised as a match
     // failure.
     cap.innerHTML = icon + (verdict != null ? verdict : "UNKNOWN");
@@ -1638,18 +1646,25 @@
     step();
   }
 
+  let lightboxReturnFocus = null;
   function rtOpenLightbox(url) {
     const img = $("rt-lightbox-img");
     img.src = url;
+    lightboxReturnFocus = document.activeElement;
     $("rt-lightbox").classList.add("rt-lightbox-open");
+    $("rt-lightbox").tabIndex = 0;
+    $("rt-lightbox").focus();
   }
   function rtCloseLightbox() {
     $("rt-lightbox").classList.remove("rt-lightbox-open");
     $("rt-lightbox-img").src = "";
+    if (lightboxReturnFocus && lightboxReturnFocus.isConnected) lightboxReturnFocus.focus();
+    lightboxReturnFocus = null;
   }
   $("rt-lightbox").addEventListener("click", rtCloseLightbox);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") rtCloseLightbox();
+    if (e.key === "Tab" && $("rt-lightbox").classList.contains("rt-lightbox-open")) e.preventDefault();
   });
 
   function rtDisplayTile(path) {
@@ -1672,6 +1687,12 @@
     };
     tile.appendChild(img);
     tile.classList.add("rt-evi-img-clickable");
+    tile.tabIndex = 0;
+    tile.setAttribute("role", "button");
+    tile.setAttribute("aria-label", "Enlarge evidence image");
+    tile.addEventListener("keydown", e => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); rtOpenLightbox(img.src); }
+    });
     tile.addEventListener("click", () => rtOpenLightbox(img.src));
     return tile;
   }
@@ -1691,7 +1712,7 @@
     const ev = row.evidence || {};
     imgs.appendChild(rtDisplayTile(ev.block_display));
     imgs.appendChild(rtDisplayTile(ev.slide_display));
-    // Pending/error never show a third tile (no fake alignment).
+    // Spec #236: pending/error never show a third tile (no fake alignment).
     if (ev.overlay_display) {
       imgs.appendChild(rtDisplayTile(ev.overlay_display));
     }
@@ -1716,6 +1737,7 @@
   function rtRow(row, expanded, thumbQueue, deferredExpand) {
     const el = rtEl("div", "rt-row " + rtStateClass(row.verdict));
     el.tabIndex = 0;
+    el.dataset.captureId = row.capture_id || row.block_id;
     if (expanded) el.classList.add("rt-open");
     const main = rtEl("div", "rt-row-main");
     const chev = rtEl("button", "rt-chev", RT_CHEV);
@@ -1743,6 +1765,9 @@
        r.evidence && r.evidence.overlay_display]));
     if (sig === resultsSig) return;  // unchanged -> keep open/closed state
     resultsSig = sig;
+    const focused = document.activeElement;
+    const focusedRow = focused && focused.closest && focused.closest(".rt-row");
+    const focusedCapture = focusedRow && focusedRow.dataset.captureId;
     table.replaceChildren();
 
     if (!rows.length) {
@@ -1769,8 +1794,8 @@
 
     // Only the FIRST row needing attention (ERROR or REVIEW, across all
     // sections) starts open; every PASS/PENDING and any later ERROR/REVIEW
-    // starts collapsed, honouring "one open at a time" (ERROR outranks
-    // REVIEW, so this is not "REVIEW-only").
+    // starts collapsed, honouring "one open at a time" (#248: ERROR now
+    // outranks REVIEW, so this can no longer be "REVIEW-only").
     let firstAttentionOpened = false;
     const thumbQueue = [];
     const deferredExpand = [];
@@ -1807,19 +1832,25 @@
       deferredExpand.forEach(rowEl => rtLoadExpandedEvidence(rowEl));
     });
 
+    if (focusedCapture) {
+      const replacement = [...table.querySelectorAll(".rt-row")]
+        .find(row => row.dataset.captureId === focusedCapture);
+      if (replacement) replacement.focus();
+    }
     if (!table.dataset.wired) {
       table.dataset.wired = "1";
       table.addEventListener("click", rtToggleFromEvent);
       table.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
           const row = ev.target.closest && ev.target.closest(".rt-row");
-          if (row) { ev.preventDefault(); rtToggle(row); }
+          if (row && ev.target === row) { ev.preventDefault(); rtToggle(row); }
         }
       });
     }
   }
 
   function rtToggleFromEvent(ev) {
+    if (ev.target.closest && ev.target.closest(".rt-evi")) return;
     const row = ev.target.closest && ev.target.closest(".rt-row");
     if (row) rtToggle(row);
   }
@@ -1849,7 +1880,12 @@
   // third; chooser puts a large primary in the content zone and a small
   // remaining buttons in the footer; every other screen puts its buttons in
   // the footer.
+  let buttonsSig = null;
   function renderButtons(entry, view) {
+    const sig = JSON.stringify([entry.variant, sessionPreviewOpen,
+      (entry.buttons || []).map(b => [b, fillTemplate(b.label, view)])]);
+    if (sig === buttonsSig) return;
+    buttonsSig = sig;
     const buttons = entry.buttons || [];
     const variant = entry.variant || "";
     const footer = $("footer");
@@ -1908,7 +1944,7 @@
     }
   }
 
-  // Tracks whether THIS client paused capture via the VIEW RESULTS
+  // #257: tracks whether THIS client paused capture via the VIEW RESULTS
   // entry point on the open slide-capture screen, so GO BACK only resumes
   // capture it itself paused. Deliberately NOT part of `ui` (which only ever
   // holds router-input flags echoed to /state) -- this is local bookkeeping
@@ -1935,10 +1971,11 @@
           }));
         }
         if (b.verb === "finish_blocks") {
-          // Clear finish_blocks_guard on dispatch, not only on "back". A
-          // Hybrid <2-usable-blocks bounce returns phase to "blocks" -- if
-          // the guard were still true, select_screen() would route straight
-          // back to screen 10 (Finish Blocks Confirm)
+          // Guard-latch fix (#250 review F1): finish_blocks_guard was only
+          // ever cleared by the "back" action, never by dispatching the
+          // confirm itself. A Hybrid <2-usable-blocks bounce returns phase
+          // to "blocks" -- if the guard were still true, select_screen()
+          // would route straight back to screen 10 (Finish Blocks Confirm)
           // with no explanation, and every re-tap would re-drain and bounce
           // forever with GO BACK the only escape. Clearing it here (whether
           // the freeze proceeds or bounces) always lands the operator back
@@ -1946,8 +1983,8 @@
           ui.finish_blocks_guard = false;
         }
         if (b.verb === "retry_hybrid_slide" || b.verb === "arm_hybrid_recapture") {
-          // RETRY / RECAPTURE: the attention item's capture_id lives
-          // client-side on the last state snapshot
+          // #256 (RETRY) / #256 follow-up (RECAPTURE): the attention item's
+          // capture_id lives client-side on the last state snapshot
           // (state.attention.capture_id) -- no catalog button carries args,
           // so this is passed as a special case, mirroring confirm_empty/
           // pause_capture's special cases above.
@@ -1957,7 +1994,7 @@
           break;
         }
         if (b.verb === "pause_capture") {
-          // VIEW RESULTS on the open slide-capture screen both pauses
+          // #257: VIEW RESULTS on the open slide-capture screen both pauses
           // automatic capture (the dispatch below, a real server-side side
           // effect) and opens Results (the client-owned guard flag) in the
           // SAME tap -- mirrors the finish_blocks special case above. The
@@ -1979,7 +2016,7 @@
       case "guard":     setFlag(b.target, true); break;   // -> confirm screen
       case "back":
         if (b.target === "view_results_guard" && viewResultsPausedCapture) {
-          // Only resume capture when THIS client is the one that
+          // #257: only resume capture when THIS client is the one that
           // paused it (the open slide-capture entry point). Open
           // Retrieval's between_orders VIEW RESULTS never sets this flag
           // (it never dispatches pause_capture), so its GO BACK stays the
@@ -1989,7 +2026,18 @@
         }
         setFlag(b.target, false);  // clear guard
         break;
-      case "engage":    setFlag("engaged", true); break;  // boot latch on
+      case "engage":
+        if (lastStateSnapshot && lastStateSnapshot.phase === "finalized") {
+          if (el) el.disabled = true;
+          command("start_session").then(ok => {
+            if (!ok) return;
+            for (const flag of Object.keys(ui)) ui[flag] = false;
+            setFlag("engaged", true);
+          }).finally(() => { if (el) el.disabled = false; });
+        } else {
+          setFlag("engaged", true);
+        }
+        break;
       case "disengage": setFlag("engaged", false); break; // boot latch off
     }
   }
@@ -2052,20 +2100,23 @@
   // hardens against). The per-button disable below is the visible half of this.
   let dispatchLocked = false;
   async function command(name, ...args) {
-    if (dispatchLocked) return;
+    if (dispatchLocked) return false;
     dispatchLocked = true;
     try {
-      await fetch("/command", {
+      const response = await fetch("/command", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name, args }),
       });
+      const result = await response.json();
+      return response.ok && result.ok;
     } catch (err) {
       /* offline / relay down: surfaced via the next /state poll's online flag */
     } finally {
       dispatchLocked = false;
+      refresh();  // reflect the mutation back through the read path
     }
-    refresh();  // reflect the mutation back through the read path
+    return false;
   }
 
   // Real input: a hardware scanner behaves as a keyboard -- characters then
@@ -2077,10 +2128,15 @@
   // digits-only filter would silently drop.
   let scanBuffer = "";
   document.addEventListener("keydown", (e) => {
-    // Typing in a text box (review note, dev id) is not a scanner burst.
-    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    // Keep scanner input out of editors, overlays and keyboard shortcuts.
+    if (e.defaultPrevented || e.repeat || e.isComposing || e.ctrlKey || e.altKey || e.metaKey
+        || settingsOpen || $("rt-lightbox").classList.contains("rt-lightbox-open")
+        || ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)
+        || e.target.isContentEditable) { scanBuffer = ""; return; }
+    if (e.key === "Tab" || e.key === "Escape") { scanBuffer = ""; return; }
+    if (e.key === " " && ["BUTTON", "A", "SUMMARY"].includes(e.target.tagName)) return;
     if (e.key === "Enter") {
-      if (scanBuffer) { command("scan_qr", scanBuffer); scanBuffer = ""; }
+      if (scanBuffer) { e.preventDefault(); command("scan_qr", scanBuffer); scanBuffer = ""; }
       return;
     }
     if (e.key.length === 1) { scanBuffer += e.key; }  // printable char (skips Shift/Tab/…)
@@ -2088,7 +2144,7 @@
 
   $("preview-toggle").addEventListener("click", () => setSessionPreview(true));
 
-  // Tapping the passive attention banner is the "direct route into
+  // #256: tapping the passive attention banner is the "direct route into
   // the correction flow" -- sets recapture_guard, routing to
   // hybrid_attention on the next poll (mirrors every other guard-nav
   // button's setFlag call).
@@ -2143,6 +2199,7 @@
   }
 
   async function openSettings() {
+    settingsReturnFocus = document.activeElement;
     settingsOpen = true;
     settingsPending = {};
     settingsErrors = {};
@@ -2151,6 +2208,7 @@
     await loadSettings(true);
     if (settingsData) settingsRole = settingsData.active_role || "block";
     renderSettings();
+    $("settings-close").focus();
   }
 
   function closeSettings() {
@@ -2160,6 +2218,7 @@
     settingsErrors = {};
     closeSettingsDialog();
     $("settings-panel").classList.remove("show");
+    if (settingsReturnFocus) settingsReturnFocus.focus();
     refresh();  // back to whatever screen the router says now
   }
 
@@ -2254,6 +2313,11 @@
       ctl.appendChild(settingsButton("btn settings-step", "+",
         () => setPendingSetting(row, stepSettingValue(row, value, 1)), locked));
     }
+    [...ctl.children].forEach((button, index) => {
+      button.dataset.settingsFocus = row.name + ":" + index;
+      button.setAttribute("aria-label", settingsLabel(row) + " " +
+        (row.type === "bool" ? "toggle" : ["decrease", "edit value", "increase"][index]));
+    });
     el.appendChild(ctl);
     return el;
   }
@@ -2280,8 +2344,14 @@
     $("settings-note").style.display = notes.length ? "" : "none";
 
     const list = $("settings-rows");
+    const focusKey = document.activeElement && document.activeElement.dataset.settingsFocus;
     list.replaceChildren();
     for (const row of rows) list.appendChild(settingsRowEl(row));
+    if (focusKey) {
+      const replacement = [...list.querySelectorAll("button")]
+        .find(button => button.dataset.settingsFocus === focusKey && !button.disabled);
+      if (replacement) replacement.focus();
+    }
 
     $("settings-save").disabled = settingsBusy || !Object.keys(settingsPending).length;
     $("settings-reset").disabled = settingsBusy || !settingsData;
@@ -2342,14 +2412,44 @@
     refresh();
   }
 
+  let settingsReturnFocus = null;
+  let dialogReturnFocus = null;
+  let settingsDialogOpen = false;
   function openSettingsDialog(build) {
+    dialogReturnFocus = document.activeElement;
+    settingsDialogOpen = true;
     const box = $("settings-dialog-box");
     box.replaceChildren();
     build(box);
     $("settings-dialog").classList.add("show");
   }
 
-  function closeSettingsDialog() { $("settings-dialog").classList.remove("show"); }
+  function closeSettingsDialog() {
+    settingsDialogOpen = false;
+    $("settings-dialog").classList.remove("show");
+    if (dialogReturnFocus && dialogReturnFocus.isConnected) dialogReturnFocus.focus();
+    else if (settingsOpen) $("settings-close").focus();
+  }
+
+  document.addEventListener("keydown", e => {
+    if (!settingsOpen) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (settingsDialogOpen) closeSettingsDialog(); else closeSettings();
+    }
+    if (e.key === "Tab") {
+      const root = $(settingsDialogOpen ? "settings-dialog-box" : "settings-panel");
+      const items = [...root.querySelectorAll("button:not(:disabled), input:not(:disabled), [tabindex='0']")]
+        .filter(el => el.getClientRects().length);
+      const first = items[0], last = items[items.length - 1];
+      if (!first) return;
+      if (e.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+        e.preventDefault(); last.focus();
+      } else if (!e.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+        e.preventDefault(); first.focus();
+      }
+    }
+  });
 
   function settingsDialogText(box, cls, text) {
     const el = document.createElement("div");
@@ -2359,39 +2459,56 @@
     return el;
   }
 
-  // On-screen number pad: the Pi kiosk has no physical keyboard.
+  // One editable value shared by the physical keyboard and touch keypad.
   function openKeypad(row, value) {
-    let text = String(value);
     openSettingsDialog((box) => {
       settingsDialogText(box, "settings-dialog-title", settingsLabel(row));
       settingsDialogText(box, "settings-dialog-hint",
         "Range " + row.min + " – " + row.max + " · default " + row.default);
-      const display = settingsDialogText(box, "keypad-display", text);
+      const display = document.createElement("input");
+      display.className = "keypad-display";
+      display.type = "text";
+      display.inputMode = row.type === "int" ? "numeric" : "decimal";
+      display.value = String(value);
+      display.setAttribute("aria-label", settingsLabel(row));
+      box.appendChild(display);
+      const accept = () => {
+        const text = display.value.trim();
+        const number = Number(text);
+        if (!text || !Number.isFinite(number)) return;
+        closeSettingsDialog();
+        setPendingSetting(row, number); // server validates type and range on SAVE
+      };
+      display.addEventListener("keydown", e => {
+        if (e.key === "Enter") { e.preventDefault(); accept(); }
+      });
       const pad = document.createElement("div");
       pad.className = "keypad";
       const BACKSPACE = "\u232b";
       const keys = ["7", "8", "9", "4", "5", "6", "1", "2", "3", ".", "0", BACKSPACE];
       for (const key of keys) {
         pad.appendChild(settingsButton("btn", key, () => {
-          text = key === BACKSPACE ? text.slice(0, -1) : text + key;
-          display.textContent = text;
+          const start = display.selectionStart ?? display.value.length;
+          const end = display.selectionEnd ?? start;
+          const cut = key === BACKSPACE && start === end ? Math.max(0, start - 1) : start;
+          const insert = key === BACKSPACE ? "" : key;
+          display.value = display.value.slice(0, cut) + insert + display.value.slice(end);
+          display.focus();
+          if (display.setSelectionRange) display.setSelectionRange(cut + insert.length, cut + insert.length);
         }));
       }
       box.appendChild(pad);
       const actions = document.createElement("div");
       actions.className = "settings-dialog-actions";
       actions.appendChild(settingsButton("btn btn-sm", "CLEAR", () => {
-        text = "";
-        display.textContent = text;
+        display.value = "";
+        display.focus();
       }));
       actions.appendChild(settingsButton("btn btn-sm", "CANCEL", closeSettingsDialog));
-      actions.appendChild(settingsButton("btn btn-sm", "OK", () => {
-        const number = Number(text);
-        if (text === "" || !Number.isFinite(number)) return;
-        closeSettingsDialog();
-        setPendingSetting(row, number);  // the server validates range on SAVE
-      }));
+      actions.appendChild(settingsButton("btn btn-sm", "OK", accept));
       box.appendChild(actions);
+      display.focus();
+      display.select();
     });
   }
 
@@ -2405,6 +2522,7 @@
       actions.appendChild(settingsButton("btn btn-lg", "CANCEL", closeSettingsDialog));
       actions.appendChild(settingsButton("btn btn-lg", "RESET", resetSettings));
       box.appendChild(actions);
+      actions.children[0].focus();
     });
   }
 
@@ -2425,7 +2543,7 @@
     });
   }
 
-  // ---- boot: fetch catalog once, then poll /state ------------------------
+  // ---- boot: fetch catalog once, then poll /state on the 119a cadence ---
   (async () => {
     fit();
     await loadCatalog();

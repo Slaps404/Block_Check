@@ -1,4 +1,4 @@
-"""Shared session-workflow dataclasses, protocols, and wire registration."""
+"""Shared session-workflow dataclasses, protocols, and wire registration (#201 slice 2)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,7 +16,7 @@ class SessionIdentity:
     number: int
     started_at: datetime
     directory: Path
-    # The durable ``sessions.session_mode`` value,
+    # #269 startup-mismatch fix: the durable ``sessions.session_mode`` value,
     # carried over the SAME `start_session`/`resume_session` round trip that
     # already crosses `/rpc` -- not a new store method. Defaults to "normal"
     # so old callers that still construct `SessionIdentity(number, started,
@@ -84,7 +84,7 @@ class UploadReceipt:
 
 @dataclass(frozen=True)
 class SlideStageTimings:
-    """Per-stage slide-capture durations, mirroring the sub-durations
+    """#171: per-stage slide-capture durations, mirroring the sub-durations
     `PiCaptureRuntime._consume_capture` forwards to `CaptureController`.
 
     ``outbox_ms``/``send_ms`` are ``None`` when decode failed and the
@@ -116,7 +116,7 @@ class SessionSummary:
     pass_count: int
     review_count: int
     missing_slides: tuple[str, ...] = ()
-    # Total non-dismissed block captures this session regardless of
+    # #188: total non-dismissed block captures this session regardless of
     # verdict status -- distinct from sets_processed (verdicted-only). Lets
     # the boot router tell "no work yet" from "blocks captured, none scored
     # yet". Dismissed (resolved-unusable) blocks are excluded: they are not
@@ -156,7 +156,7 @@ class BlockReadiness:
 
 @dataclass(frozen=True)
 class RecaptureOutcome:
-    """Result of one accepted-recapture attempt against an existing
+    """#256: result of one accepted-recapture attempt against an existing
     Hybrid slide capture (``ProcessingStore.recapture_hybrid_slide``).
 
     Supersession of the prior row is gated STRUCTURALLY on decoded-identity
@@ -176,7 +176,7 @@ class RecaptureOutcome:
 
 @dataclass(frozen=True)
 class HybridPoolFreezeResult:
-    """Outcome of one `ProcessingStore.freeze_hybrid_pool` call.
+    """Outcome of one `ProcessingStore.freeze_hybrid_pool` call (#250).
 
     ``frozen`` is the one-way signal: once ``True`` for a session, a repeat
     call returns the identical result (idempotent) and no further freeze
@@ -193,7 +193,7 @@ class HybridPoolFreezeResult:
 
 # Register every wire type the /rpc surface can return or accept so
 # store_wire's envelope dispatch (`dumps`/`loads`) can round-trip them
-# without the caller importing this module's or slide_qr's/pipeline's
+# without the caller importing this module's or slide.qr's/pipeline's
 # dataclasses directly.
 for _wire_type in (
     SessionIdentity,
@@ -236,7 +236,7 @@ class OutboxSlide:
     duration_ms: float
     state: str = "pending"
     profile: bool = False
-    # The durable "this capture supersedes an existing
+    # #256 follow-up: the durable "this capture supersedes an existing
     # Hybrid attention item" tag -- set only when `SessionWorkflow.
     # capture_slide` was armed (see `arm_hybrid_recapture`) at the moment
     # THIS capture was taken. Baked into the outbox entry at publish time

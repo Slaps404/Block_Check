@@ -1,4 +1,4 @@
-"""Laptop-contract tests for the automatic capture session."""
+"""Laptop-contract tests for the automatic capture session (issue #82)."""
 from __future__ import annotations
 
 import cv2
@@ -360,7 +360,7 @@ def test_spoofed_metadata_dimensions_do_not_bypass_validation(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Role-aware capture dimension validation
+# Role-aware capture dimension validation (#186, task B3)
 # ---------------------------------------------------------------------------
 
 
@@ -424,7 +424,7 @@ def test_recalibrate_while_waiting_for_scan_but_not_with_a_block_in_play():
 
 
 # ---------------------------------------------------------------------------
-# `motion` console command: pure motion-sample summarization
+# `motion` console command (#169): pure motion-sample summarization
 # ---------------------------------------------------------------------------
 
 

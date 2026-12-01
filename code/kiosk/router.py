@@ -1,10 +1,10 @@
-"""Event-driven screen->state router for the kiosk (ADR 0004).
+"""Event-driven screen->state router for the kiosk (#122 / 119b, ADR 0004).
 
 `select_screen(state)` maps one state snapshot to exactly one screen id. It is a
 pure function -- no I/O, no deck navigation -- so the active screen is a
 deterministic consequence of workflow signals plus the client's own UI flags.
 Rules are ordered; the FIRST match wins, and the ordering encodes the precedence
-decided for the kiosk (lifecycle before capture; guards gated on an idle
+decided for kiosk 119b (lifecycle before capture; guards gated on an idle
 capture state; id-matched verdict before the generic removal screen).
 
 State keys consumed (all optional; absent capture_* => degraded phase-only mode):
@@ -13,7 +13,7 @@ State keys consumed (all optional; absent capture_* => degraded phase-only mode)
   finish_blocks_guard, finish_slides_guard, captured (sets_processed),
   blocks_captured (any block captured this session, regardless of verdict),
   view_results_guard, results_ready_work_orders, recapture_guard, attention
-  (the non-interrupting Hybrid attention-banner projection, or None).
+  (#256's non-interrupting Hybrid attention-banner projection, or None).
 """
 from __future__ import annotations
 
@@ -36,8 +36,8 @@ _WORK_ORDER_BRACKET_MODES = ("hybrid", "hybrid_shadow")
 
 def _has_work_order_bracket(state: Mapping) -> bool:
     """True when this session uses a real work-order bracket: Open Retrieval,
-    or Hybrid/Hybrid Shadow reusing Open Retrieval's screens (Hybrid has the
-    same start_work_order/finish_work_order lifecycle). Reads the
+    or Hybrid/Hybrid Shadow reusing Open Retrieval's screens (#269, ADR gives
+    Hybrid the same start_work_order/finish_work_order lifecycle). Reads the
     `mode` string relay.py publishes (KioskRelay._mode_value), never an
     inferred/artifact-based signal. `.get` throughout: this runs on every
     /state poll, so a state dict missing either key must degrade, not raise."""
@@ -64,6 +64,10 @@ def select_screen(state: Mapping) -> str:
     cstate = state.get("capture_state")
     cmode = state.get("capture_mode")
 
+    # Completion belongs to the session, above any leftover bracket or UI guard.
+    if phase == "finalized":
+        return "21" if state.get("engaged", False) else "01"
+
     # The Pi capture state is the immediate operator-safety instruction. A
     # delayed work-order status poll must never replace an active retrieval slide
     # capture or removal prompt with the between-orders preview. Retrieval modes
@@ -80,7 +84,7 @@ def select_screen(state: Mapping) -> str:
         if cstate == "WAITING_FOR_REMOVAL":
             return "hybrid_slide_queued"
 
-    # --- Open Retrieval: the work-order bracket gates the boot latch.
+    # --- Open Retrieval (#155): the work-order bracket gates the boot latch.
     # The first work order uses the original startup-preview layout. After any
     # durable work-order row exists, a closed bracket uses between_orders.
     # Once one is open, the closed-set boot latch is treated as satisfied.
@@ -105,7 +109,7 @@ def select_screen(state: Mapping) -> str:
         if phase == "finalized":
             return "01"  # nothing to resume -> start fresh
         # Empty attached session (launcher just created N): Start, not Resume.
-        # `captured` counts verdicted sets only, so it alone misreads
+        # #188: `captured` counts verdicted sets only, so it alone misreads
         # "blocks captured, none scored yet" as no session.
         try:
             captured = int(state.get("captured") or 0)
@@ -125,14 +129,14 @@ def select_screen(state: Mapping) -> str:
     if phase in _TRANSITIONAL_PHASES:
         return PROCESSING  # generic progress screen (screen 11 was excluded)
 
-    # --- results table: guard+data, like the finish_* guards.
+    # --- results table (#150/#252): guard+data, like the finish_* guards.
     # The guard flag alone is a no-op; a work order must have rows. The
     # per-mode row source lives in `SessionWorkflow.results_status`, so no
     # mode branch is needed here.
     if state.get("view_results_guard") and state.get("results_ready_work_orders"):
         return "results_table"
 
-    # --- attention correction flow: guard+data, like the gates around
+    # --- #256 attention correction flow: guard+data, like the gates around
     # it. Reached only by an operator tap on the banner's nav button; the
     # banner itself is a client-rendered overlay, never a screen swap, so it
     # never takes over the active screen on its own.

@@ -32,11 +32,17 @@ def test_code_does_not_import_tools_or_archive():
 def _diagnostics_experiment_dirs(tools_dir: Path) -> list[Path]:
     """Directories under `tools/` that hold diagnostics-experiment modules.
 
-    `tests/conftest.py` puts several `tools/<subdir>` folders on `sys.path`.
-    Of those, the diagnostics/experiment ones (as opposed to the operational
-    `capture/`, `manifest/`, `identity/` tooling) are what production must
-    never depend on. Matching on the "diagnostic" substring rather than a
-    hardcoded list picks up new diagnostics directories automatically.
+    `tests/conftest.py` appends several `tools/<subdir>` folders straight
+    onto `sys.path` (capture, manifest, identity, scoring_diagnostics,
+    visual_audit, diagnostics, calibration) so their modules are importable
+    by bare name inside the test session. Of those, the ones whose name
+    marks them as diagnostics/experiment tooling -- as opposed to the
+    operational tooling in `capture/`, `manifest/`, and `identity/` that
+    `tools/README.md` documents as a separate category -- are the ones #245
+    and #246 forbid production from depending on. Matching on the
+    "diagnostic" substring (rather than a hardcoded folder list) means a
+    future `tools/diagnostics_v2` or `tools/foo_diagnostics` directory is
+    picked up automatically, with no edit to this test required.
     """
     if not tools_dir.is_dir():
         return []
@@ -69,7 +75,8 @@ def _diagnostics_experiment_module_names(tools_dir: Path) -> set[str]:
     bare name (`from candidate_retrieval_analysis import ...`) thanks to the
     sys.path append in conftest.py, bypassing the `tools.`-prefix check in
     `test_code_does_not_import_tools_or_archive`. Rebuilt from disk on every
-    run.
+    run, so adding a new diagnostic module never requires touching this
+    test to keep the guard current.
     """
     return set(_diagnostics_experiment_module_owners(tools_dir))
 
@@ -96,9 +103,12 @@ def _find_diagnostics_import_violations(
     """Scan every `*.py` under `code_dir` for an import of a forbidden name.
 
     `forbidden_owners` maps a forbidden module basename to the `tools/<dir>`
-    it lives under, so the violation message can name its source package.
-    Parameterized (rather than reading real repo paths) so the detection
-    logic can be unit-tested against a synthetic temp directory.
+    it lives under (see `_diagnostics_experiment_module_owners`), so the
+    violation message can name the real diagnostics package the import came
+    from. Parameterized on `code_dir`/`forbidden_owners` (rather than reading
+    the real repo paths directly) so it can be driven against a synthetic
+    temp directory in a unit test, proving the detection logic catches a
+    violation without ever touching the real `code/` tree.
     """
     violations = []
     for path in sorted(code_dir.rglob("*.py")):
@@ -118,14 +128,21 @@ def _find_diagnostics_import_violations(
 
 
 def test_code_does_not_import_diagnostics_experiment_modules_by_bare_name():
-    """No production module may import a diagnostics-experiment module.
+    """#246: no production module may import a diagnostics-experiment module.
 
-    `tests/conftest.py` puts the diagnostics dirs on sys.path, so their
-    modules are importable by bare name (e.g.
-    `from candidate_retrieval_analysis import worst_subgroup`).
-    `test_code_does_not_import_tools_or_archive` only catches the
-    `tools.`-prefixed form, so without this test a bare-name import would
-    silently invert the one-way tools -> code dependency arrow.
+    `tests/conftest.py` appends `tools/scoring_diagnostics` (and sibling
+    diagnostics dirs) directly onto sys.path, so every module living there
+    is importable by bare name -- e.g.
+    `from candidate_retrieval_analysis import worst_subgroup` -- with no
+    `tools.` prefix. `test_code_does_not_import_tools_or_archive` above only
+    catches the prefixed form, so a bare-name diagnostics import added to
+    `code/` would otherwise pass every existing test and silently invert
+    the tools -> code dependency arrow that #245/#246 require to stay
+    one-way.
+
+    The forbidden module-name set is derived from the filesystem (see
+    `_diagnostics_experiment_module_owners`) rather than hardcoded, so this
+    test does not rot as diagnostic modules are added, renamed, or removed.
     """
     repo_root = Path(__file__).resolve().parents[1]
     forbidden_owners = _diagnostics_experiment_module_owners(repo_root / "tools")
@@ -134,7 +151,7 @@ def test_code_does_not_import_diagnostics_experiment_modules_by_bare_name():
 
 
 def test_invariant_descriptor_catalog_is_production_owned_not_duplicated_in_diagnostics():
-    """The Heuristic Descriptor Catalog is production-owned (`code/retrieval`).
+    """#246: the Heuristic Descriptor Catalog is production-owned (`code/verify`).
 
     Diagnostic tooling under `tools/scoring_diagnostics` must import the catalog
     from production rather than keeping its own copy of the math, so the
@@ -184,7 +201,9 @@ _STORE_SIGNATURE_EXEMPT = frozenset({"summarize"})
 #
 # `start_job` is the one genuinely unreachable parameter: nothing sends it for
 # `record_slide_capture` on either route, so a remote caller always gets the
-# default `True`. Listing these here makes each gap an explicit decision.
+# default `True`. That is pre-existing, not something Phase 2 introduced.
+# Listing these here is the point of the exemption: a gap that is written down
+# is a decision, whereas the old three-copy test could not see it at all.
 _NOT_THREADED_OVER_RPC = {
     "record_slide_capture": ("source_token", "start_job", "profile"),
     "recapture_hybrid_slide": ("source_token",),
@@ -192,12 +211,14 @@ _NOT_THREADED_OVER_RPC = {
 
 
 def test_rpc_table_is_the_single_source_for_dispatch_arity_and_proxy():
-    """The `/rpc` contract lives in exactly one table.
+    """The `/rpc` contract now lives in exactly one table (#195, Phase 2).
 
     `RPC_METHODS` and `RPC_ARITY` are derived from `RPC_TABLE`, and the
-    `RemoteProcessingStore` proxy is synthesized from it via `__getattr__`.
-    The one seam still hand-maintained is whether each table entry matches
-    the real `ProcessingStore` method it forwards to.
+    `RemoteProcessingStore` proxy is synthesized from it via `__getattr__`,
+    so the three surfaces can no longer be edited independently. What this
+    test guards is the one seam that is still hand-maintained: whether each
+    table entry still matches the real `ProcessingStore` method it forwards
+    to.
     """
     assert set(rpc_table.RPC_METHODS) == set(rpc_table.RPC_ARITY)
 
@@ -216,10 +237,13 @@ def test_rpc_table_is_the_single_source_for_dispatch_arity_and_proxy():
 
 
 def test_rpc_table_params_match_the_real_store_method_signatures():
-    """A new `ProcessingStore` parameter must be threaded through the RPC table.
+    """Catch the #255/#256 bug class at its source.
 
-    Comparing the table to the real store signature (not to other copies of
-    the contract) is what catches a parameter that was never forwarded.
+    Issue #255 added a positional parameter to a `ProcessingStore` method and
+    never threaded it through the RPC whitelist. The old three-copy test could
+    not see that, because it only compared the copies to each other: all three
+    agreed with one another and all three were wrong. Comparing the table to
+    the actual store signature is what makes that failure visible.
     """
     mismatches = []
     for op in rpc_table.RPC_TABLE:

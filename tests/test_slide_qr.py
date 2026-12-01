@@ -42,7 +42,7 @@ class TestParseQrPayloadCurrent:
         assert result["genotype"] is None
 
     def test_result_exposes_lab_work_order_without_renaming_wire_field(self):
-        """The QR number is the lab job, not the local bracket id."""
+        """#205: the QR number is the lab job, not the local bracket id."""
         result = SlideQRResult(
             True, "ok", "12080_51151378_01_HE", "current", "51151378",
             "01", "HE", "12080", None, None, "zxing", "raw",
@@ -87,7 +87,7 @@ class TestParseQrPayloadMalformed:
         42,          # non-string int
         [],          # non-string list
         0,           # falsy int
-        "a_b_c_d_e", # too many fields
+        "a_b_c_d_e",  # too many fields
         "a_b_c",     # too few fields
         "x_y",       # too few fields
         "7842__01_HE",  # empty field
