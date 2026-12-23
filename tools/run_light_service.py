@@ -16,12 +16,13 @@ from light_service import (  # noqa: E402
     LightService,
     serve_light,
 )
+from transport.http_guard import is_loopback  # noqa: E402
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bind", required=True, metavar="IP",
-                        help="This Pi's LAN IP (e.g. 192.168.50.2); 0.0.0.0 is refused.")
+    parser.add_argument("--bind", default="127.0.0.1", metavar="IP",
+                        help="Loopback only; the PC connects through SSH. Default: %(default)s")
     parser.add_argument("--port", type=int, default=LIGHT_SERVICE_PORT,
                         help="Default: %(default)s")
     parser.add_argument("--pin", type=int, default=ILLUMINATION_GPIO_PIN, metavar="BCM",
@@ -34,8 +35,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def main(argv=None, *, light_factory=None, wait=None) -> int:
     args = build_arg_parser().parse_args(argv)
-    if args.bind in ("0.0.0.0", "::", ""):
-        print("Refusing to bind every interface; pass this Pi's LAN IP.", file=sys.stderr)
+    if not is_loopback(args.bind):
+        print("Refusing a network address; use 127.0.0.1 and an SSH tunnel.", file=sys.stderr)
         return 2
     if light_factory is None:
         from illumination import GpiozeroPwmOutput

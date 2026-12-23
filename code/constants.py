@@ -8,7 +8,6 @@ Pipeline order: preparation (label mask / ROI crop → segment → clip) → gat
 
 from __future__ import annotations
 
-from pathlib import Path
 
 # ---------------------------------------------------------------------------
 # 1. Preparation  (preparation.py)
@@ -59,16 +58,6 @@ BLOCK_SEG_BUFFER_FRAC: float = 0.20
 # ---------------------------------------------------------------------------
 # 5. Segmentation — block  (segmentation.py, role="block")
 # ---------------------------------------------------------------------------
-
-# Keep the deployed classical path active; QuPath RTrees remains available for
-# explicit diagnostics until it has separate promotion evidence.
-BLOCK_SEGMENTER: str = "classical"
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-BLOCK_QUPATH_MODEL_PATH = (
-    _REPO_ROOT / "models" / "QuPath" / "block_tissue_v001_g-wg-gm_s1-2-8_t25.json"
-)
-BLOCK_RTREES_MODEL_PATH = _REPO_ROOT / "models" / "retrained" / "block_rtrees.yml.gz"
-BLOCK_RTREES_SIDECAR_PATH = _REPO_ROOT / "models" / "retrained" / "block_rtrees.recipe.json"
 
 # Brown / yellow chroma gate
 BLOCK_BROWN_HUE_MIN: int = 5

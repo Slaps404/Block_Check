@@ -7,7 +7,8 @@
     both  - this one PC runs the receiver and both Pis (kiosks on 8080 and 8081).
     block - main PC: runs the receiver and the block Pi 5 (kiosk on 8080).
     slide - second PC: joins the main PC's open session with the slide Pi (kiosk on 8081).
-  With two PCs, start the block PC first; the slide PC waits for it.
+  With two PCs, start the block PC first; the slide PC waits for it. The slide PC
+  reaches the block PC's receiver through SSH (TCP 22), never directly.
 #>
 param(
     [switch]$Setup,
@@ -30,7 +31,17 @@ function Stop-WithMessage([string]$message) {
     exit 1
 }
 
-$config = [ordered]@{ role = 'both'; block_host = ''; slide_host = ''; slide_capture = 'pi'; main_pc = ''; block_camera = 'imx477' }
+function Test-SafeToken([string]$value, [string]$pattern) {
+    # These values become ssh arguments; a leading '-' would be read as an option.
+    return $value -match "^[A-Za-z0-9_]$pattern*\z"
+}
+
+function Test-LocalPortInUse([int]$port) {
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $port)
+    try { $listener.Start(); return $false } catch { return $true } finally { $listener.Stop() }
+}
+
+$config = [ordered]@{ role = 'both'; block_host = ''; slide_host = ''; slide_capture = 'pi'; main_pc = ''; main_pc_user = ''; block_camera = 'imx477' }
 if (Test-Path -LiteralPath $configPath) {
     $saved = Get-Content -LiteralPath $configPath -Raw | ConvertFrom-Json
     foreach ($key in @($config.Keys)) { if ($saved.$key) { $config[$key] = $saved.$key } }
@@ -40,7 +51,7 @@ if (Test-Path -LiteralPath $configPath) {
 $needsBlock = $config.role -in @('both', 'block')
 $needsSlide = $config.role -in @('both', 'slide')
 $incomplete = ($needsBlock -and -not $config.block_host) -or ($needsSlide -and -not $config.slide_host) -or
-    ($config.role -eq 'slide' -and -not $config.main_pc)
+    ($config.role -eq 'slide' -and -not ($config.main_pc -and $config.main_pc_user))
 if ($Setup -or $incomplete) {
     Write-Host 'Station setup (press Enter to keep the value in brackets)' -ForegroundColor Cyan
     Write-Host '  both  = this PC runs both stations'
@@ -62,6 +73,7 @@ if ($Setup -or $incomplete) {
     }
     if ($config.role -eq 'slide') {
         $config.main_pc = Read-Default 'Main (block) PC IP, shown in its window when it starts' $config.main_pc
+        $config.main_pc_user = Read-Default 'Windows user on the main PC, shown in the same window' $config.main_pc_user
     }
     $config | ConvertTo-Json | Set-Content -LiteralPath $configPath -Encoding utf8
     Write-Host "Saved to $configPath"
@@ -73,6 +85,9 @@ if ($config.role -in @('both', 'block')) { $hosts += $config.block_host }
 if ($config.role -in @('both', 'slide')) { $hosts += $config.slide_host }
 if ($config.role -eq 'slide') { $hosts += $config.main_pc }
 foreach ($h in $hosts) {
+    if (-not (Test-SafeToken $h '[A-Za-z0-9.-]')) {
+        Stop-WithMessage "Not a valid address: '$h'. Run the 'change setup' shortcut."
+    }
     if (-not (Test-Connection $h -Count 1 -Quiet)) {
         Stop-WithMessage "Can't reach $h. Is it on and on the same network? (Fix addresses: run the 'change setup' shortcut.)"
     }
@@ -89,19 +104,36 @@ else { $slideArgs += @('--slide-camera', 'usb') }
 $blockArgs = @('--block-host', $config.block_host, '--barcode-camera', 'pi:1',
     '--camera-profile', $config.block_camera)
 
+$receiverUrl = "http://127.0.0.1:$receiverPort"
+$tunnel = $null
 if ($config.role -eq 'slide') {
-    # Join the session the main PC's receiver has open.
-    $receiverUrl = "http://$($config.main_pc):$receiverPort"
-    Write-Host "Waiting for the main PC's receiver at $receiverUrl (start the block PC first)..." -ForegroundColor Cyan
+    # Join the session the main PC's receiver has open, through an SSH tunnel.
+    if (-not (Test-SafeToken $config.main_pc_user '[A-Za-z0-9._@\\-]')) {
+        Stop-WithMessage "Not a valid Windows user: '$($config.main_pc_user)'. Run the 'change setup' shortcut."
+    }
+    if (Test-LocalPortInUse $receiverPort) {
+        Stop-WithMessage "Port $receiverPort is already in use on this PC. Close the other station window or tunnel, then retry."
+    }
+    $mainTarget = "$($config.main_pc_user)@$($config.main_pc)"
+    Write-Host "Opening an SSH tunnel to $mainTarget (start the block PC first). Leave its window open." -ForegroundColor Cyan
+    $tunnel = Start-Process -FilePath 'ssh' -PassThru -ArgumentList @(
+        '-N', '-o', 'StrictHostKeyChecking=yes', '-o', 'ExitOnForwardFailure=yes',
+        '-o', 'ConnectTimeout=10', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
+        '-o', 'ForwardAgent=no', '-o', 'ForwardX11=no',
+        '-L', "127.0.0.1:${receiverPort}:127.0.0.1:${receiverPort}", $mainTarget)
     $session = $null
     $deadline = (Get-Date).AddMinutes(5)
-    while ($null -eq $session -and (Get-Date) -lt $deadline) {
+    while ($null -eq $session -and -not $tunnel.HasExited -and (Get-Date) -lt $deadline) {
         try {
             $session = (Invoke-RestMethod "$receiverUrl/sessions/latest" -TimeoutSec 3).session
         } catch { Start-Sleep -Seconds 3 }
     }
+    if ($tunnel.HasExited) {
+        Stop-WithMessage "SSH to $mainTarget failed. Run 'ssh $mainTarget' once to check the login and host key."
+    }
     if ($null -eq $session) {
-        Stop-WithMessage "No answer from $receiverUrl. Is the block PC running, and does its firewall allow port $receiverPort?"
+        Stop-Process -Id $tunnel.Id -ErrorAction SilentlyContinue
+        Stop-WithMessage "SSH works, but the block PC has no open session. Start it there first."
     }
     Write-Host "Joining SESSION $session  |  slide Pi $($config.slide_host)  |  slide photos by $($config.slide_capture)" -ForegroundColor Cyan
     $mode = 'pi'
@@ -109,14 +141,13 @@ if ($config.role -eq 'slide') {
     $ports = @(8081)
 }
 else {
-    # The PC's own IP on the network that reaches the block Pi (Wi-Fi or wired).
-    $routeTo = if ($config.block_host) { $config.block_host } else { $config.slide_host }
-    $pcIp = (Find-NetRoute -RemoteIPAddress $routeTo | Where-Object IPAddress | Select-Object -First 1).IPAddress
+    # The address on the lab network (the one with a gateway), not a direct Pi cable.
+    $pcIp = (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
     $mode = 'full'
-    $launchArgs = @('--receiver-url', "http://${pcIp}:$receiverPort")
+    $launchArgs = @('--receiver-url', $receiverUrl)
     if ($config.role -eq 'block') {
         Write-Host "Main PC $pcIp  |  block Pi $($config.block_host)" -ForegroundColor Cyan
-        Write-Host "On the slide PC, the main PC IP is: $pcIp" -ForegroundColor Yellow
+        Write-Host "On the slide PC, the main PC IP is $pcIp and its user is $(whoami)" -ForegroundColor Yellow
         $launchArgs += $blockArgs
         $ports = @(8080)
     }
@@ -146,4 +177,9 @@ $opener = {
 Start-Job -ScriptBlock $opener -ArgumentList (, $ports) | Out-Null
 
 Set-Location -LiteralPath $repo
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'start_live_session.ps1') -Mode $mode @launchArgs
+try {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'start_live_session.ps1') -Mode $mode @launchArgs
+}
+finally {
+    if ($tunnel -and -not $tunnel.HasExited) { Stop-Process -Id $tunnel.Id -ErrorAction SilentlyContinue }
+}

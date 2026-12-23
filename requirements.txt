@@ -5,3 +5,5 @@ scikit-image>=0.19
 zxing-cpp==3.0.0
 gpiozero>=2.0; platform_system=="Linux"
 matplotlib>=3.7
+# 12.x has known vulnerabilities.
+pillow>=13.0.0

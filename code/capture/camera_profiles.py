@@ -66,10 +66,6 @@ def normalize_camera_profile_name(name: str) -> str:
     raise ValueError(f"unknown camera profile {name!r}; expected one of: {known}")
 
 
-def active_camera_profile_name() -> str:
-    return _active_profile_name
-
-
 def apply_camera_profile(name: str = DEFAULT_CAMERA_PROFILE) -> CameraProfile:
     """Mutate shared ``CAPTURE_DIMENSIONS`` / native size to the named profile."""
     global _active_profile_name
@@ -80,8 +76,3 @@ def apply_camera_profile(name: str = DEFAULT_CAMERA_PROFILE) -> CameraProfile:
     constants.CAPTURE_DIMENSIONS["slide"] = profile.slide_dimensions
     _active_profile_name = profile_name
     return profile
-
-
-def reset_camera_profile() -> CameraProfile:
-    """Restore the production IMX477 sizes (for tests / teardown)."""
-    return apply_camera_profile(DEFAULT_CAMERA_PROFILE)

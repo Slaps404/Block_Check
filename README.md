@@ -29,20 +29,19 @@ reservations so the saved addresses stay valid. No Ethernet setup is needed.
 2. Run `hostname` and `ip -4 addr show wlan0` on each Pi. Record the
    `inet` address before the slash beside the correct role (Pi 5 or Pi 3B+).
    On each PC use `ipconfig` to find the Wi-Fi IPv4 address.
-3. Verify the lab permits device-to-device traffic. Guest Wi-Fi can isolate
-   clients even when all four devices have internet access. Ask IT to limit
-   access to the following paths before starting the services.
+3. Ask IT to allow only the connections below. Guest Wi-Fi can isolate
+   devices even when all four have internet access.
 
-| From | To | Needed for |
+| From | To | Allow |
 | --- | --- | --- |
-| Each PC | Its own Pi | Ping for launcher checks and TCP 22 for SSH |
-| Block Pi | Block PC | TCP 8077 for images and session updates |
-| Slide PC | Slide Pi | TCP 8090 for LED control |
-| Slide PC | Block PC | TCP 22 for the paired session tunnel |
+| Block PC | Block Pi 5 | TCP 22 (SSH), ping |
+| Slide PC | Slide Pi 3B+ | TCP 22 (SSH), ping |
+| Slide PC | Block PC | TCP 22 (SSH), ping |
 
-The receiver and light service use HTTP. Use a restricted lab network and
-limit inbound access to the listed devices. If the network cannot isolate
-these services, stop and ask IT before using them. Keep the kiosks local.
+Images, session updates and light commands all travel inside SSH. The
+receiver (8077), kiosks (8080, 8081) and light service (8090) listen on
+`127.0.0.1` only and refuse to start on a network address. **Do not open those
+ports.** Give IT the [review checklist](#it-review-checklist).
 
 ### Optional direct Ethernet for either Pi
 
@@ -98,7 +97,8 @@ approved login for remote access.
 The shortcuts expect a Pi account named `esears` with SSH enabled and the
 runtime in `/home/esears/ljiblockcheck`. On each Windows PC, have its own
 approved public key authorized on its Pi. Verify the host key fingerprint
-against the Pi console before accepting. From PowerShell test the actual Pi IP
+against the Pi console before accepting. The launchers refuse a Pi whose key
+was never accepted here, or whose key changed. From PowerShell test the actual Pi IP
 
 ```powershell
 $PiIP = Read-Host "This station's Pi IPv4"
@@ -134,6 +134,14 @@ python3 -m venv --system-site-packages venv
 ./venv/bin/python -m pip install -r requirements.txt
 ```
 
+On **every Pi**, let SSH notice a dropped connection within a minute. Without
+this, a Wi-Fi drop can block the next launch until the Pi restarts.
+
+```bash
+printf 'ClientAliveInterval 15\nClientAliveCountMax 3\n' | sudo tee /etc/ssh/sshd_config.d/lji.conf
+sudo systemctl reload ssh
+```
+
 Use the Pi's own Python environment. On the Pi 5, run
 `rpicam-hello --list-cameras` and confirm both camera models and indices.
 From the same Windows PowerShell window verify the installed runtime on each Pi
@@ -144,7 +152,8 @@ ssh esears@$PiIP "cd ~/ljiblockcheck && ./venv/bin/python tools/run_pi_session.p
 
 ## 4. Tune the slide camera
 
-1. Open **LJI Slide light** on the slide PC. Press **ON** only while needed.
+1. Open **LJI Slide light** on the slide PC. Close it before starting a paired
+   session, which needs the same local port. Press **ON** only while needed.
    The light stays on while selected. The five-second timeout covers lost
    communication. Press **OFF** and check the LED when finished.
 2. In Logi Tune select the C920. Use a representative test slide. Let auto
@@ -168,52 +177,37 @@ standalone session before pairing.
 ## 5. Pair the two PCs
 
 Ask IT to enable [Windows OpenSSH Server](https://learn.microsoft.com/windows-server/administration/openssh/openssh_install_firstuse)
-on the block PC, allow local SSH forwarding for the approved slide account
-and permit TCP 22 from the slide PC. Confirm the host fingerprint with IT.
-Keep ports 8077, 8080, 8081 and 8090 off the public internet.
+on the block PC, allow local port forwarding for the approved account and
+permit TCP 22 from the slide PC only.
 
-1. **Block PC** — open **LJI Block Check - change setup**. Choose `block`,
+1. **Block PC**: open **LJI Block Check - change setup**. Choose `block`,
    enter the Pi 5 IP and choose the CAM 0 model, `imx477` for HQ or `imx708`
-   for Camera Module 3. Record the printed receiver IP and session number.
-2. **Slide PC** — in PowerShell enter the block PC's Wi-Fi address for
-   SSH and its printed receiver address for the tunnel destination. With
-   Wi-Fi only, these are usually the same. With a wired block Pi, the
-   receiver address is the block PC's Ethernet IP (e.g. `192.168.50.1`).
-   Keep this window open.
+   for Camera Module 3. Its window prints the IP and Windows user that the
+   slide PC needs.
+2. **Slide PC**: trust the block PC once. Compare the fingerprint with IT
+   before typing `yes`. Use the user and IP printed in step 1.
 
    ```powershell
-   $BlockIP = Read-Host "Block PC Wi-Fi IPv4"
-   $ReceiverIP = Read-Host "Receiver IPv4 printed by block launcher"
-   $Login = Read-Host "Block PC user"
-   ssh -N -o ExitOnForwardFailure=yes -L "127.0.0.1:8077:${ReceiverIP}:8077" "$Login@$BlockIP"
+   ssh "USER@BLOCK_PC_IP" hostname
    ```
 
-3. In a second slide PC PowerShell window run
-
-   ```powershell
-   Invoke-RestMethod http://127.0.0.1:8077/sessions/latest
-   ```
-
-   Confirm the number matches the block PC before capturing anything.
-   If it fails, check that the receiver is running, the tunnel is open
-   and its destination matches the printed address.
-4. **Slide PC** — open **LJI Block Check - change setup**. Choose `slide`,
-   enter the slide Pi IP, select `pc` for photos and enter the verified
-   C920 index. **Enter `127.0.0.1` for Main PC** when using the tunnel.
-   This address points to the local end of the SSH tunnel.
+3. **Slide PC**: open **LJI Block Check - change setup**. Choose `slide`,
+   enter the slide Pi IP, select `pc` for photos, enter the verified C920
+   index, then the block PC IP and user.
+4. The launcher opens the SSH tunnel to the block PC in its own window. Enter
+   the login there if asked and leave it open. Check that the session number
+   matches the block PC before capturing anything.
 5. **First paired test** — calibrate with empty fields as prompted. Capture
    a test block, finish block intake, wait for slide mode and capture its
    labeled test slide. Confirm the correct ID and result are stored in the
    same session on the block PC. Investigate any REVIEW before relying on it.
 
-If Wi-Fi addresses change, rerun **LJI Block Check - change setup** on
-the affected PC and reopen the tunnel with the current block PC address.
+If an address changes, rerun **LJI Block Check - change setup** on the
+affected PC and repeat the one-time SSH check.
 
-For later sessions use **LJI Block Check** on the block PC first, open or
-verify the tunnel, then launch **LJI Block Check** on the slide PC. Restart
-the slide launcher for every new block session. Paired preview can keep the
-LED on. Stop idle sessions, verify the light is off and close the tunnel
-with Ctrl+C after uploads finish.
+For later sessions open **LJI Block Check** on the block PC first, then on the
+slide PC. Restart the slide launcher for every new block session. Paired
+preview can keep the LED on. Stop idle sessions and verify the light is off.
 
 ## Mac access
 
@@ -260,6 +254,50 @@ Exports can contain identifiable labels, SQLite snapshots, retained captures,
 outbox files, logs and webcam settings. They exclude continuous video.
 Never commit exports or copy them to a personal Mac without authorization.
 Obtain independent labels and split training and evaluation by specimen.
+
+## IT review checklist
+
+**What it is.** Two Windows PCs and two Raspberry Pis photograph tissue blocks
+and slides. The block PC stores images and results. There is no cloud service.
+
+| Device | Runs | Listens on the network |
+| --- | --- | --- |
+| Block PC | Receiver and storage, session launcher | OpenSSH Server, TCP 22 |
+| Slide PC | Slide capture with a USB webcam | Nothing |
+| Block Pi 5 | Block capture with two cameras | SSH, TCP 22 |
+| Slide Pi 3B+ | Slide light switch | SSH, TCP 22 |
+
+**Collect for registration.** On each Pi run
+`hostname; cat /sys/class/net/wlan0/address; cat /sys/class/net/eth0/address`.
+On each PC run `getmac /v`. Request DHCP reservations.
+
+**Controls in the software**
+
+- App ports 8077, 8080, 8081 and 8090 bind to `127.0.0.1`. Network addresses are refused.
+- SSH carries all traffic between devices. Unknown or changed host keys are refused.
+- Requests from other websites, oversized requests and unexpected host names are refused.
+- Uploads and image views cannot reach files outside their session folder.
+- Windows packages are pinned to exact versions and verified by hash.
+
+**Ask IT to**
+
+- [ ] Allow only the three connections in [step 1](#1-connect-the-stations). Block inbound internet.
+- [ ] Use SSH keys and turn off SSH password login on both Pis and the block PC.
+- [ ] Limit who can log in to each PC and Pi. Change any default Pi password.
+- [ ] Turn on disk encryption on both PCs and automatic security updates everywhere.
+- [ ] Allow outbound HTTPS to GitHub, PyPI and Raspberry Pi package sites for installs.
+
+**Known limits**
+
+- The receiver, kiosks and light service have no password. Another account
+  logged in to the same PC or Pi can reach them.
+- Saved images, databases and exports are not encrypted by the app. Export
+  folders are limited to the current account, administrators and SYSTEM.
+- Pi packages come from Raspberry Pi OS and PyPI without pinned hashes.
+- `tools/install_webcam_reset.ps1` is optional. It adds a scheduled task,
+  **LJI Reset Webcam**, that runs one administrator-owned script with elevated
+  rights to restart the C920. Skip it if policy forbids elevated tasks.
+- The full two-PC workflow has not been tested on the permanent hardware.
 
 ## Update a Git installation
 

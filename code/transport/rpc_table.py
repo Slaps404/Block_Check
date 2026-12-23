@@ -49,6 +49,9 @@ class RpcOp:
     dispatch_override: Callable[[Any, int, list, "str | None"], object] | None = None
     proxy_override: bool = False
     bare_dict_tuple: bool = False
+    # The store method opens a file named by its caller. Only this process may
+    # call it; images from a Pi arrive as bytes on the upload routes.
+    local_only: bool = False
 
     @property
     def required(self) -> int:
@@ -138,6 +141,7 @@ RPC_TABLE: tuple[RpcOp, ...] = (
         },
         defaults={"priority": None},
         proxy_override=True,
+        local_only=True,
     ),
     RpcOp(
         "retry_hybrid_slide",
@@ -155,6 +159,7 @@ RPC_TABLE: tuple[RpcOp, ...] = (
             "result": lambda raw: store_wire.decode(SlideQRResult, raw),
         },
         proxy_override=True,
+        local_only=True,
     ),
     RpcOp(
         "resolve_claim",
@@ -163,6 +168,7 @@ RPC_TABLE: tuple[RpcOp, ...] = (
         proxy_request_id=True,
         encode_arg={"slide_path": str},
         decode_result=partial(store_wire.loads_as, ClaimOutcome),
+        local_only=True,
     ),
     RpcOp(
         "slide_captures",
@@ -282,7 +288,7 @@ def _build_dispatch(op: RpcOp) -> Callable[[Any, int, list, "str | None"], objec
 
 
 RPC_METHODS: dict[str, Callable[[Any, int, list, "str | None"], object]] = {
-    op.name: _build_dispatch(op) for op in RPC_TABLE
+    op.name: _build_dispatch(op) for op in RPC_TABLE if not op.local_only
 }
 
 RPC_ARITY: dict[str, tuple[int, int]] = {op.name: op.arity for op in RPC_TABLE}

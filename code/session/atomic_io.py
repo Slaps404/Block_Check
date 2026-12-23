@@ -56,3 +56,21 @@ def atomic_json(path: Path, value: Mapping[str, object]) -> None:
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def path_inside(folder: Path, requested: str | Path) -> Path | None:
+    """The real path of `requested` when it is inside `folder`, else ``None``.
+
+    The text is checked before the disk is touched. On Windows, resolving a
+    network path such as ``\\\\host\\share`` connects to that host and can send it
+    this account's login hash.
+    """
+    try:
+        real_folder = folder.resolve()
+        text = Path(os.path.abspath(requested))
+        if not any(text.is_relative_to(base) for base in (os.path.abspath(folder), real_folder)):
+            return None
+        real = text.resolve()
+        return real if real.is_relative_to(real_folder) else None
+    except (OSError, ValueError):
+        return None

@@ -3,7 +3,7 @@
 Put a slide on the backlight first and stop any running session (it holds the
 camera). Rerun whenever the camera, stand or lighting changes.
 
-    PC:  tools\\webcam_focus.bat [--light-url http://<slide-pi>:8090]
+    PC:  tools\\webcam_focus.bat [--light-url http://127.0.0.1:8090]  (LJI Slide light open)
     Pi:  ./venv/bin/python tools/capture/webcam_focus.py --light-pin 17
 """
 from __future__ import annotations

@@ -35,6 +35,7 @@ from slide.qr import (
     scanner_identity,
 )
 from session.atomic_io import (  # noqa: F401
+    path_inside,
     atomic_json as _atomic_json,
     sha256 as _sha256,
 )
@@ -508,35 +509,6 @@ class SessionWorkflow:
             mode, self._calibrations, f"no {mode} calibration is active"
         )
 
-    def view_framing_calibration(self) -> FramingCalibration | None:
-        return self.framing_calibration.view()
-
-    def approve_framing_calibration(
-        self, image_path: str | Path, *, approved_at: datetime
-    ) -> FramingCalibration:
-        calibration = self.framing_calibration.approve(
-            image_path, approved_at=approved_at
-        )
-        self.store.record_event(
-            self.session.number,
-            "framing_calibration_approved",
-            f"Framing calibration approved: {calibration.image_path}",
-        )
-        return calibration
-
-    def recalibrate_framing(
-        self, image_path: str | Path, *, approved_at: datetime
-    ) -> FramingCalibration:
-        calibration = self.framing_calibration.recalibrate(
-            image_path, approved_at=approved_at
-        )
-        self.store.record_event(
-            self.session.number,
-            "framing_recalibrated",
-            f"Framing calibration replaced: {calibration.image_path}",
-        )
-        return calibration
-
     def _activate_camera_mode(self, mode: str) -> None:
         self._active_camera_mode = None
         self._calibrations.clear()
@@ -582,21 +554,6 @@ class SessionWorkflow:
 
     def wait_for_block_jobs(self) -> None:
         self.store.wait_for_jobs()
-
-    def recapture_block(
-        self, block_id: str, source: str | Path, *, captured_at: datetime
-    ) -> UploadReceipt | None:
-        warning_ids = {warning.block_id for warning in self.active_warnings()}
-        if block_id not in warning_ids:
-            raise ValueError("only the intended failed block can be recaptured")
-        capture = self.outbox.publish_block(
-            source, block_id, captured_at, recapture=True
-        )
-        receipts = self.outbox.replay(self.session.number, self.transport)
-        return next(
-            (receipt for receipt in receipts if receipt.capture_id == capture.capture_id),
-            None,
-        )
 
     def dismiss_block(self, block_id: str, *, reason: str) -> None:
         self.store.dismiss_block(self.session.number, block_id, reason=reason)
@@ -796,9 +753,13 @@ class SessionWorkflow:
         ``KioskRelay.inspection_sheet_bytes``'s degrading getattr+callable
         seam. Mirrors the simplicity of ``review_still_jpeg`` -- a bare read,
         None on any OS-level failure (missing file, bad path) rather than
-        raising through the kiosk HTTP layer."""
+        raising through the kiosk HTTP layer. The path comes from the browser,
+        so only images inside this session's folder are served."""
+        requested = path_inside(Path(self.session.directory), path)
+        if requested is None or requested.suffix.lower() not in {".png", ".jpg", ".jpeg"}:
+            return None
         try:
-            return Path(path).read_bytes()
+            return requested.read_bytes()
         except OSError:
             return None
 

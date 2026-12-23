@@ -15,7 +15,7 @@ rather than reaching for a `RemoteProcessingStore.root` that does not exist.
 Usage (Pi, after `tools/run_receiver.py` has printed a session number and URL
 on the processing computer):
     ./venv/bin/python tools/run_pi_session.py \\
-        --receiver-url http://192.168.50.1:8077 --session 1
+        --receiver-url http://127.0.0.1:8077 --session 1
 
     # laptop-only shakeout, receiver on loopback:
     .\\venv\\Scripts\\python.exe tools\\run_pi_session.py ^
@@ -2472,7 +2472,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--receiver-url",
         required=True,
         help="Processing computer's base URL, printed by tools/run_receiver.py "
-        "(e.g. http://192.168.50.1:8077).",
+        "(e.g. http://127.0.0.1:8077).",
     )
     parser.add_argument(
         "--capture-root",
@@ -2635,7 +2635,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         metavar="gpio|manual|remote:URL",
         help="Slide station only: manual leaves lighting to the operator, "
         "gpio (default) drives --slide-light-pin here; "
-        "remote:http://PI:8090 asks that Pi's tools/run_light_service.py instead "
+        "remote:http://127.0.0.1:8090 asks that Pi's tools/run_light_service.py instead "
         "(the PC captures slides, the Pi only switches the light).",
     )
     parser.add_argument(

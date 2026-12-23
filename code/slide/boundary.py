@@ -235,53 +235,6 @@ def crop_bgr_for_segmentation(
     return bgr[y:y + h, x:x + w].copy(), (x, y)
 
 
-def clear_opposite_label_corner_zones(
-    mask: np.ndarray,
-    slide_rect: SlideRect,
-    label_side: str,
-    *,
-    offset_frac: float = 0.13,
-    radius_frac: float = 0.13,
-) -> np.ndarray:
-    """Clear small slide-corner zones on the end opposite the detected tag."""
-    if (
-        mask is None or mask.size == 0
-        or not slide_rect.found
-        or label_side not in {"top", "bottom"}
-    ):
-        return mask
-
-    ordered = _order_box_points(slide_rect.box_pts)
-    tl, tr, br, bl = ordered
-    width = float(np.linalg.norm(tr - tl))
-    height = float(np.linalg.norm(bl - tl))
-    short_side = max(1.0, min(width, height))
-    offset = offset_frac * short_side
-    radius = max(3, int(round(radius_frac * short_side)))
-
-    u = (tr - tl) / max(width, 1.0)
-    v = (bl - tl) / max(height, 1.0)
-
-    if label_side == "top":
-        centers = [
-            bl + u * offset - v * offset,
-            br - u * offset - v * offset,
-        ]
-    else:
-        centers = [
-            tl + u * offset + v * offset,
-            tr - u * offset + v * offset,
-        ]
-
-    out = mask.copy()
-    corner_mask = np.zeros_like(mask)
-    for center in centers:
-        c = (int(round(float(center[0]))), int(round(float(center[1]))))
-        cv2.circle(corner_mask, c, radius, 255, thickness=cv2.FILLED)
-    out[corner_mask > 0] = 0
-    return out
-
-
 def _order_box_points(points: np.ndarray) -> np.ndarray:
     """Return box points ordered TL, TR, BR, BL for near-vertical slides."""
     pts = np.asarray(points, dtype=np.float32)

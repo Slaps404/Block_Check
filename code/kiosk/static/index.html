@@ -855,25 +855,25 @@
   // Hybrid timing.
   function renderProfilePanel(profile) {
     const rows = profile.rows || [];
-    const lines = [`<div class="profile-row"><b>Hybrid profile queue: ${profile.queue_count}</b></div>`];
+    const lines = [`<div class="profile-row"><b>Hybrid profile queue: ${profileEsc(profile.queue_count)}</b></div>`];
     for (const row of rows) {
       const shadowTag = row.shadow ? '<span class="profile-shadow-tag">SHADOW</span>' : "";
       if (row.state === "PENDING") {
         const elapsed = row.elapsed_ms === undefined ? "?" : `${row.elapsed_ms}ms`;
         lines.push(
-          `<div class="profile-row">${profileEsc(row.block_id)} ${row.state}${shadowTag} ` +
-          `stage=${profileEsc(row.stage || "?")} elapsed=${elapsed}</div>`
+          `<div class="profile-row">${profileEsc(row.block_id)} ${profileEsc(row.state)}${shadowTag} ` +
+          `stage=${profileEsc(row.stage || "?")} elapsed=${profileEsc(elapsed)}</div>`
         );
       } else {
         const total = row.total_ms === undefined ? "?" : `${row.total_ms}ms`;
         const breakdown = row.stage_breakdown || {};
         const details = PROFILE_STAGE_ORDER
           .filter((name) => name in breakdown)
-          .map((name) => `<div>${name}: ${breakdown[name]}ms</div>`)
+          .map((name) => `<div>${name}: ${profileEsc(breakdown[name])}ms</div>`)
           .join("");
         lines.push(
           `<details class="profile-row"><summary>${profileEsc(row.block_id)} ` +
-          `${row.state}${shadowTag} total=${total}</summary>${details}</details>`
+          `${profileEsc(row.state)}${shadowTag} total=${profileEsc(total)}</summary>${details}</details>`
         );
       }
     }
@@ -1369,10 +1369,11 @@
 
   let resultsSig = null;
 
-  function rtEl(tag, cls, html) {
+  // Text only: values from a scan or a scorer must never become markup.
+  function rtEl(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
-    if (html != null) n.innerHTML = html;
+    if (text != null) n.textContent = text;
     return n;
   }
 
@@ -1533,7 +1534,7 @@
     }
     const meta = rtEl("dl", "rt-evi-meta");
     meta.innerHTML =
-      "<dt>Claimed block</dt><dd>" + (row.block_id || "—") + "</dd>" +
+      "<dt>Claimed block</dt><dd>" + profileEsc(row.block_id || "—") + "</dd>" +
       "<dt>Top-ranked block</dt><dd>—</dd>" +
       "<dt>Claimed rank</dt><dd>—</dd>" +
       "<dt>Score difference</dt><dd>—</dd>";
@@ -1555,7 +1556,8 @@
     el.dataset.captureId = row.capture_id || row.block_id;
     if (expanded) el.classList.add("rt-open");
     const main = rtEl("div", "rt-row-main");
-    const chev = rtEl("button", "rt-chev", RT_CHEV);
+    const chev = rtEl("button", "rt-chev");
+    chev.innerHTML = RT_CHEV;
     chev.setAttribute("aria-label", "Toggle evidence");
     main.appendChild(chev);
     main.appendChild(rtCapsule(row.verdict));
@@ -1597,11 +1599,14 @@
 
     const head = rtEl("div", "rt-head");
     head.appendChild(rtEl("h1", "rt-title", "Results"));
-    head.appendChild(rtEl("p", "rt-sub",
-      "<b>Session " + sessionNumber + "</b> · " + rtPlural(groups.size, "work order") +
+    const sub = rtEl("p", "rt-sub");
+    sub.appendChild(rtEl("b", "", "Session " + sessionNumber));
+    sub.appendChild(rtEl("span", "",
+      " · " + rtPlural(groups.size, "work order") +
       " · " + rtPlural(totals.total, "claim") + " · " +
       totals.review + " to review" +
       (totals.error ? " · " + rtPlural(totals.error, "error") : "")));
+    head.appendChild(sub);
     table.appendChild(head);
 
     const COLHEAD_LABELS = [["", ""], ["Verdict", "rt-lbl-right"], ["", ""],
