@@ -7,12 +7,47 @@ Neutral is a fixed point of any tone curve, so the loop converges anyway.
 """
 from __future__ import annotations
 
+import cv2
 import numpy as np
 
 GAIN_RANGE = (0.5, 8.0)
 TONE_EXPONENT = 2.2
 NEUTRAL_TOLERANCE = 0.01
 _VALID_LEVELS = (10, 250)  # drop shadows/slots and clipped highlights
+_MIN_TARGET_FRACTION = 0.005  # smallest bright blob accepted, as a frame fraction
+_MIN_TARGET_LEVEL = 30  # a blob dimmer than this is tray, not target
+
+
+def target_bgr(
+    image: np.ndarray, roi_fraction: float | None = None
+) -> tuple[float, float, float]:
+    """Median BGR of the white target, wherever it sits on the black tray.
+
+    Takes the largest bright blob, shrinks it off its edges, and drops clipped
+    and dark pixels. The median ignores tissue and labels on the target.
+    A given `roi_fraction` uses the old fixed centre box instead.
+    """
+    if roi_fraction is not None:
+        return roi_mean_bgr(image, roi_fraction)
+    gray = cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+    otsu, _ = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    bright = (gray > max(otsu, _MIN_TARGET_LEVEL)).astype(np.uint8)
+    bright = cv2.morphologyEx(bright, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(bright)
+    if count < 2:
+        raise ValueError("no bright target found; put a white block under the camera")
+    largest = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    x, y, w, h, area = stats[largest]
+    if area < _MIN_TARGET_FRACTION * gray.size:
+        raise ValueError("no bright target found; put a white block under the camera")
+    size = max(3, min(w, h) // 10)
+    blob = cv2.erode((labels == largest).astype(np.uint8), np.ones((size, size), np.uint8))
+    pixels = image[blob.astype(bool), :3].astype(float)
+    low, high = _VALID_LEVELS
+    valid = pixels[(pixels.max(1) < high) & (pixels.min(1) > low)]
+    if len(valid) < 0.05 * max(len(pixels), 1):
+        raise ValueError("white target is mostly clipped or dark; adjust light or exposure")
+    return tuple(float(v) for v in np.median(valid, axis=0))
 
 
 def roi_box(

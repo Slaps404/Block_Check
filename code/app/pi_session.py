@@ -84,7 +84,9 @@ from capture_session import (  # noqa: E402
 )
 from capture_storage import CaptureStore  # noqa: E402
 from focus import center_roi_sharpness  # noqa: E402
-from white_balance import is_neutral, next_gains, roi_box, roi_mean_bgr  # noqa: E402
+from white_balance import (  # noqa: E402
+    is_neutral, next_gains, roi_box, roi_mean_bgr, target_bgr,
+)
 from deskew import DeskewConfigError, deskew_png  # noqa: E402
 from checkerboard_deskew import (  # noqa: E402
     calibration_paths, resolve_calibration, save_checkerboard,
@@ -130,6 +132,11 @@ from session.workflow import (  # noqa: E402
     WorkflowEvent,
 )
 from slide.qr import scanner_identity  # noqa: E402
+from barcode_camera import (  # noqa: E402
+    BarcodeWatcher,
+    open_barcode_camera,
+    parse_barcode_camera,
+)
 
 _DEFAULT_PI_LOCAL_DIR = Path.home() / "lji_pi_session"
 # #249: Pi-LOCAL path for the #242 versioned Hybrid integration handoff, same
@@ -161,8 +168,19 @@ _MODE_LABELS: Mapping[SessionMode, str] = {
 }
 
 
+def parse_slide_light(spec: str) -> str | None:
+    """'gpio' -> None (light on this host's pin); 'remote:http://PI:PORT' -> that URL."""
+    if spec == "gpio":
+        return None
+    kind, _, url = spec.partition(":")
+    if kind == "remote" and url.startswith(("http://", "https://")) and len(url) > 8:
+        return url
+    raise ValueError(f"--slide-light must be gpio or remote:http://HOST:PORT (got {spec!r})")
+
+
 def _build_illumination(
-    *, include_neutral_oblique: bool = False, led_only_blocks: bool = False
+    *, include_neutral_oblique: bool = False, led_only_blocks: bool = False,
+    slide_light_pin: int | None = None, slide_light_url: str | None = None,
 ) -> Illumination:
     """Build the configured GPIO adapter, importing it only at runtime."""
     from illumination import (
@@ -170,7 +188,34 @@ def _build_illumination(
         GpiozeroPwmOutput,
         GpiozeroPwmBacklight,
         IlluminationController,
+        NullDigitalOutput,
     )
+
+    if slide_light_url is not None:
+        # PC-captured slides: the slide Pi's light service plays the backlight role.
+        from remote_light import RemoteLight
+
+        try:
+            remote = RemoteLight(slide_light_url)
+        except OSError as exc:
+            raise RuntimeError(str(exc)) from exc
+        return IlluminationController(
+            NullDigitalOutput(), backlight=remote, backlight_brightness=1.0,
+        )
+
+    if slide_light_pin is not None:
+        # Slide station: the slide light plays the backlight role, held fully on.
+        slide_light = None
+        try:
+            slide_light = GpiozeroPwmBacklight(slide_light_pin)
+            return IlluminationController(
+                NullDigitalOutput(), backlight=slide_light, backlight_brightness=1.0,
+            )
+        except Exception as exc:
+            _close_quietly(slide_light)
+            raise RuntimeError(
+                f"unable to initialize slide light on BCM GPIO {slide_light_pin}: {exc}"
+            ) from exc
 
     try:
         output = GpiozeroDigitalOutput()
@@ -264,10 +309,32 @@ class SlideConsumption:
         return getattr(self.result, name)
 
 
+STATIONS = ("both", "block", "slide")
+_STATION_WAITING = {
+    "block": "Slides are being captured at the slide station",
+    "slide": "Waiting for blocks to finish",
+}
+
+
+def _station_view(station: str, phase: str) -> tuple[CaptureMode, str | None]:
+    """(capture mode, waiting message or None) for this station in ``phase``."""
+    if station == "block":
+        return CaptureMode.BLOCK, _STATION_WAITING["block"] if phase == "slides" else None
+    if station == "slide":
+        waiting = phase in ("blocks", "draining_blocks")
+        return CaptureMode.SLIDE, _STATION_WAITING["slide"] if waiting else None
+    return (CaptureMode.SLIDE if phase == "slides" else CaptureMode.BLOCK), None
+
+
 class PiCaptureRuntime:
     """Bridge the real capture controller to the durable remote workflow."""
 
     led_only_blocks = False
+    # Class defaults keep __new__-built test runtimes off the __getattr__ proxy.
+    station = "both"
+    station_waiting: str | None = None
+    barcode_watcher = None
+    _barcode_camera = None
 
     def __init__(
         self,
@@ -289,7 +356,11 @@ class PiCaptureRuntime:
         skip_removal_wait: bool = False,
         deskew_config_path: str | Path | None = None,
         capture_settings_path: str | Path | None = None,
+        station: str = "both",
     ):
+        if station not in STATIONS:
+            raise ValueError(f"station must be one of {', '.join(STATIONS)}")
+        self.station = station
         self.workflow = workflow
         self.deskew_config_path = Path(
             deskew_config_path
@@ -403,7 +474,7 @@ class PiCaptureRuntime:
         self._pending_slide_profile_stage_fields: dict[str, object] | None = None
         phase = self.workflow.snapshot().phase
         self._draining_blocks = phase == "draining_blocks"
-        self.mode = CaptureMode.SLIDE if phase == "slides" else CaptureMode.BLOCK
+        self.mode, self.station_waiting = _station_view(self.station, phase)
         self._build_controller(self.mode)
         self._apply_saved_light_settings()
 
@@ -946,10 +1017,14 @@ class PiCaptureRuntime:
 
     def _poll_drain_if_needed(self) -> None:
         """Keep a completed block from stranding the live session in its drain."""
-        if not self._draining_blocks:
+        if not self._draining_blocks and self.station_waiting is None:
             return
         try:
-            self.poll_drain()
+            if self._draining_blocks:
+                self.poll_drain()
+            else:
+                # A waiting station learns of the other station's phase change here.
+                self.poll_status()
         except (TransportError, StoreError):
             # A dropped processing-computer link (TransportError) must not
             # stop camera capture -- the next background tick resumes the
@@ -965,6 +1040,8 @@ class PiCaptureRuntime:
         with self._lock:
             self._latest_preview_frame = frame
             self._last_frame_now = now
+            if self.station_waiting is not None:
+                return None
             state_before = self.capture_session.state
             if self.led_only_blocks and self.mode is CaptureMode.BLOCK:
                 active = state_before in (
@@ -1041,6 +1118,22 @@ class PiCaptureRuntime:
                         raise
             return outcome
 
+    def barcode_scan_ready(self) -> bool:
+        """True while the block side waits for a scan, so the barcode camera may fire."""
+        return (
+            self.mode is CaptureMode.BLOCK
+            and self.station_waiting is None
+            and self.capture_session.state is CaptureState.WAITING_FOR_SCAN
+        )
+
+    def attach_barcode_camera(self, camera, watcher_factory=BarcodeWatcher) -> None:
+        """Start reading block ids from ``camera`` into the handheld-scanner seam."""
+        self._barcode_camera = camera
+        self.barcode_watcher = watcher_factory(
+            camera=camera, ready=self.barcode_scan_ready, submit=self.scan_block,
+        )
+        self.barcode_watcher.start()
+
     def scan_qr(self, payload: str):
         """Single handheld-scanner front door; route by the active mode.
 
@@ -1095,6 +1188,8 @@ class PiCaptureRuntime:
 
     def confirm_empty(self) -> None:
         self._log_verb("confirm_empty")
+        if self.station_waiting is not None:
+            raise RuntimeError(self.station_waiting)
         # Publish BUILDING_BASELINE under the status lock, then release so
         # /state can route to screen 05 while Camera Calibration runs.
         with self._lock:
@@ -1305,6 +1400,9 @@ class PiCaptureRuntime:
 
     def _sync_phase(self) -> None:
         phase = self.workflow.snapshot().phase
+        if self.station != "both":
+            self._sync_station(phase)
+            return
         desired_mode = {
             "blocks": CaptureMode.BLOCK,
             "slides": CaptureMode.SLIDE,
@@ -1312,6 +1410,19 @@ class PiCaptureRuntime:
         if desired_mode is not None and desired_mode is not self.mode:
             with self._lock:
                 self._build_controller(desired_mode)
+                self.controller.start()
+
+    def _sync_station(self, phase: str) -> None:
+        """A single-role station waits out the other phase instead of switching."""
+        _mode, waiting = _station_view(self.station, phase)
+        resumed = self.station_waiting is not None and waiting is None
+        self.station_waiting = waiting
+        if resumed:
+            with self._lock:
+                # The other station may have opened or closed the work order meanwhile.
+                self.work_order_open = self._seed_work_order_open()
+                self.has_work_orders = self._seed_has_work_orders()
+                self._build_controller(self.mode)
                 self.controller.start()
 
     def finish_blocks(self):
@@ -1374,19 +1485,22 @@ class PiCaptureRuntime:
             )
         return f"Saved: {saved}"
 
-    def white_balance(self, x=0.5, y=0.5, roi_fraction=0.2, max_steps=8) -> str:
+    def white_balance(self, x=None, y=None, roi_fraction=0.2, max_steps=8) -> str:
         """Find ColourGains that make a white target read neutral.
 
         Put a white cassette (or grey card) under the lights you capture
-        with. `x`/`y` locate it as fractions of the frame (0.5 0.5 = centre);
-        the saved still shows the measured box in green. Starts from the
-        current role's gains and takes one still per step.
+        with. With no `x`/`y` the largest bright blob anywhere is measured;
+        `x`/`y` (fractions of the frame, 0.5 0.5 = centre) measure a fixed box
+        there, drawn in green on the saved still. Starts from the current
+        role's gains and takes one still per step.
         Does not change the session's settings.
         """
         import cv2
 
         self._log_verb("white_balance")
-        center = (float(x), float(y))
+        if (x is None) != (y is None):
+            raise UsageError("white_balance takes both x and y, or neither")
+        center = None if x is None else (float(x), float(y))
         roi_fraction, max_steps = float(roi_fraction), int(max_steps)
         settings = self.controller.settings
         gains = tuple(settings.colour_gains)
@@ -1400,11 +1514,14 @@ class PiCaptureRuntime:
                 )
                 image = cv2.imread(str(pending))
                 try:
-                    bgr = roi_mean_bgr(image, roi_fraction, center)
+                    bgr = (
+                        target_bgr(image) if center is None
+                        else roi_mean_bgr(image, roi_fraction, center)
+                    )
                 except ValueError as exc:
                     saved = self._upload_wb_still(pending, image, roi_fraction, center)
                     raise RuntimeError(
-                        "\n".join([*lines, f"white_balance: {exc}", f"Saved: {saved}"])
+                        "\n".join([*lines, f"stopped at step {step}: {exc}", f"Saved: {saved}"])
                     ) from exc
                 lines.append(
                     f"step {step}: gains ({gains[0]:.3f}, {gains[1]:.3f}) "
@@ -1433,9 +1550,10 @@ class PiCaptureRuntime:
         """Upload the last white-balance still with the measured box drawn."""
         import cv2
 
-        top, left, roi_h, roi_w = roi_box(image.shape, roi_fraction, center)
-        cv2.rectangle(image, (left, top), (left + roi_w, top + roi_h), (0, 255, 0), 8)
-        cv2.imwrite(str(pending), image)
+        if center is not None:
+            top, left, roi_h, roi_w = roi_box(image.shape, roi_fraction, center)
+            cv2.rectangle(image, (left, top), (left + roi_w, top + roi_h), (0, 255, 0), 8)
+            cv2.imwrite(str(pending), image)
         return self.workflow.transport.debug_snap(pending, label="wb")
 
     @staticmethod
@@ -1830,6 +1948,12 @@ class PiCaptureRuntime:
         if self._thread is not None:
             self._thread.join(timeout=2)
         errors: list[Exception] = []
+        for part, verb in ((self.barcode_watcher, "stop"), (self._barcode_camera, "close")):
+            if part is not None:
+                try:
+                    getattr(part, verb)()
+                except Exception as exc:
+                    errors.append(exc)
         illumination = getattr(self, "illumination", None)
         if illumination is not None:
             try:
@@ -1850,75 +1974,42 @@ class PiCaptureRuntime:
         if errors:
             raise errors[0]
 
-    def led_auto_on(self):
+    def _change_light(self, label, command, *args):
         if self.illumination is None:
-            raise RuntimeError("LED control is unavailable")
-        result = self.illumination.led_auto_on()
+            raise RuntimeError(f"{label} control is unavailable")
+        result = getattr(self.illumination, command)(*args)
         self._sync_preview_exposure_to_lights()
         return result
+
+    def led_auto_on(self):
+        return self._change_light("LED", "led_auto_on")
 
     def led_auto_off(self):
-        if self.illumination is None:
-            raise RuntimeError("LED control is unavailable")
-        result = self.illumination.led_auto_off()
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("LED", "led_auto_off")
 
     def led_on(self, seconds=None):
-        if self.illumination is None:
-            raise RuntimeError("LED control is unavailable")
-        result = self.illumination.led_on(seconds)
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("LED", "led_on", seconds)
 
     def led_off(self):
-        if self.illumination is None:
-            raise RuntimeError("LED control is unavailable")
-        result = self.illumination.led_off()
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("LED", "led_off")
 
     def backlight_on(self):
-        if self.illumination is None:
-            raise RuntimeError("backlight control is unavailable")
-        result = self.illumination.backlight_on()
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("backlight", "backlight_on")
 
     def backlight_off(self):
-        if self.illumination is None:
-            raise RuntimeError("backlight control is unavailable")
-        result = self.illumination.backlight_off()
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("backlight", "backlight_off")
 
     def set_backlight_level(self, percent):
-        if self.illumination is None:
-            raise RuntimeError("backlight control is unavailable")
-        result = self.illumination.set_backlight_level(percent)
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("backlight", "set_backlight_level", percent)
 
     def set_neutral_level(self, percent):
-        if self.illumination is None:
-            raise RuntimeError("neutral/oblique light control is unavailable")
-        result = self.illumination.set_neutral_level(percent)
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("neutral/oblique light", "set_neutral_level", percent)
 
     def neutral_on(self):
-        if self.illumination is None:
-            raise RuntimeError("neutral/oblique light control is unavailable")
-        result = self.illumination.neutral_on()
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("neutral/oblique light", "neutral_on")
 
     def neutral_off(self):
-        if self.illumination is None:
-            raise RuntimeError("neutral/oblique light control is unavailable")
-        result = self.illumination.neutral_off()
-        self._sync_preview_exposure_to_lights()
-        return result
+        return self._change_light("neutral/oblique light", "neutral_off")
 
     def led_status(self):
         if self.illumination is None:
@@ -2202,7 +2293,10 @@ class PiCaptureRuntime:
                 self._settling_observer = SettlingObserver(
                     self.session_config.motion_threshold
                 )
-            self._build_controller(CaptureMode.BLOCK)
+            self.mode, self.station_waiting = _station_view(
+                self.station, workflow.snapshot().phase
+            )
+            self._build_controller(self.mode)
             self.controller.start()
             return workflow.snapshot()
 
@@ -2485,9 +2579,72 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--camera-profile",
         default="imx477",
         metavar="NAME",
-        help="Still size profile: imx477 (HQ production default) or imx219 "
-        "(Camera Module v2.1 smoke; aliases v2.1 / v21). Retargets capture "
+        help="Still size profile: imx477 (HQ production default), imx219 "
+        "(Camera Module v2.1 smoke; aliases v2.1 / v21) or imx708 (Camera "
+        "Module 3 smoke; aliases 708 / v3). Retargets capture "
         "dimensions only; exposures/gains/CV stay HQ-tuned. Default: %(default)s.",
+    )
+    parser.add_argument(
+        "--slide-camera",
+        choices=("auto", "pi", "usb"),
+        default="auto",
+        help="Camera for slides. auto (default) uses a plugged-in USB webcam "
+        "(e.g. Logitech C920, 1920x1080), else the Pi camera.",
+    )
+    parser.add_argument(
+        "--slide-camera-index",
+        type=int,
+        default=None,
+        metavar="N",
+        help="/dev/videoN of the USB slide camera. Default: auto-detect the "
+        "USB webcam; a non-webcam node (e.g. the Pi camera) is refused.",
+    )
+    parser.add_argument(
+        "--block-camera",
+        choices=("auto", "pi", "usb"),
+        default="auto",
+        help="Camera for blocks. auto (default) uses the Pi camera if one is "
+        "connected, else the USB webcam.",
+    )
+    parser.add_argument(
+        "--block-camera-num",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Which Pi camera takes blocks: 0 = first CSI camera (CAM/DISP 0 on a "
+        "Pi 5), 1 = second. Default: %(default)s",
+    )
+    parser.add_argument(
+        "--station",
+        choices=STATIONS,
+        default="both",
+        help="both (default): this Pi captures blocks then slides. block / slide: "
+        "this Pi only captures that phase and waits while the other station works.",
+    )
+    parser.add_argument(
+        "--slide-light-pin",
+        type=int,
+        default=None,
+        metavar="BCM",
+        help="Slide station only: BCM pin of the slide light's MOSFET, held on "
+        f"through the slide phase. Default: {ILLUMINATION_GPIO_PIN} (physical pin 11).",
+    )
+    parser.add_argument(
+        "--slide-light",
+        default="gpio",
+        metavar="gpio|manual|remote:URL",
+        help="Slide station only: manual leaves lighting to the operator, "
+        "gpio (default) drives --slide-light-pin here; "
+        "remote:http://PI:8090 asks that Pi's tools/run_light_service.py instead "
+        "(the PC captures slides, the Pi only switches the light).",
+    )
+    parser.add_argument(
+        "--barcode-camera",
+        default="none",
+        metavar="none|pi:N|usb[:N]",
+        help="Camera that reads the block's Data Matrix and scans it automatically "
+        "(pi:1 = CAM/DISP 1 on a Pi 5). The handheld scanner keeps working. "
+        "Default: %(default)s",
     )
     parser.add_argument(
         "--hybrid-config",
@@ -2510,6 +2667,33 @@ def main(argv: list[str] | None = None) -> int:
             "--led-only cannot combine with --triple-capture, "
             "--skip-removal-wait, or --allow-occupied-baseline"
         )
+    if args.slide_light_pin is not None and args.station != "slide":
+        parser.error("--slide-light-pin needs --station slide")
+    if args.station == "slide" and (args.led_only_blocks or args.triple_capture):
+        parser.error("--led-only and --triple-capture are block options; not for --station slide")
+    manual_light = args.slide_light == "manual"
+    if manual_light and (args.station != "slide" or args.slide_light_pin is not None):
+        parser.error("manual lighting needs --station slide without a GPIO pin")
+    try:
+        slide_light_url = None if manual_light else parse_slide_light(args.slide_light)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if slide_light_url is not None and args.station != "slide":
+        parser.error("--slide-light remote:URL needs --station slide")
+    if slide_light_url is not None and args.slide_light_pin is not None:
+        parser.error("--slide-light-pin is the local pin; the remote light's pin is set on the Pi")
+    if args.station == "slide" and args.slide_light_pin is None and args.slide_light == "gpio":
+        args.slide_light_pin = ILLUMINATION_GPIO_PIN
+    try:
+        barcode_kind, barcode_num = parse_barcode_camera(args.barcode_camera)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if barcode_kind == "pi" and barcode_num == args.block_camera_num:
+        parser.error("--barcode-camera must be a different Pi camera than --block-camera-num")
+    if args.barcode_camera != "none" and args.station == "slide":
+        parser.error("--barcode-camera reads block labels; not for --station slide")
+    if args.station == "block" and args.slide_camera == "auto":
+        args.slide_camera = "pi"  # a block station never opens a slide webcam
 
     try:
         camera_profile = apply_camera_profile(args.camera_profile)
@@ -2611,8 +2795,34 @@ def main(argv: list[str] | None = None) -> int:
     # Delayed import keeps laptops/tests free of the Pi-only picamera2 package.
     from camera_process import ProcessCameraAdapter
 
+    from usb_camera import choose_cameras
+
+    slide_camera, block_camera = choose_cameras(args.slide_camera, args.block_camera)
+    print(f"Cameras: blocks={block_camera} slides={slide_camera}")
+    camera_kwargs = {}
+    if slide_camera == "usb":
+        from usb_camera import (
+            DEFAULT_USB_SLIDE_SIZE, apply_usb_slide_size, usb_slide_routing_factory,
+        )
+
+        usb_blocks = block_camera == "usb"
+        apply_usb_slide_size(DEFAULT_USB_SLIDE_SIZE, blocks=usb_blocks)
+        camera_profile = replace(camera_profile, slide_dimensions=DEFAULT_USB_SLIDE_SIZE)
+        if usb_blocks:
+            camera_profile = replace(
+                camera_profile, native_dimensions=DEFAULT_USB_SLIDE_SIZE,
+            )
+        camera_kwargs["camera_factory"] = usb_slide_routing_factory(
+            args.slide_camera_index, DEFAULT_USB_SLIDE_SIZE,
+            block_camera=block_camera, block_camera_num=args.block_camera_num,
+        )
+    elif args.block_camera_num:
+        from camera_process import pi_camera_factory
+
+        camera_kwargs["camera_factory"] = pi_camera_factory(args.block_camera_num)
+
     try:
-        camera = ProcessCameraAdapter()
+        camera = ProcessCameraAdapter(**camera_kwargs)
         camera.led_only_blocks = args.led_only_blocks
     except (RuntimeError, OSError) as exc:
         print(
@@ -2624,7 +2834,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        if args.led_only_blocks:
+        if manual_light:
+            from illumination import IlluminationController, NullDigitalOutput
+            illumination = IlluminationController(NullDigitalOutput())
+        elif slide_light_url is not None:
+            illumination = _build_illumination(slide_light_url=slide_light_url)
+        elif args.station == "slide":
+            illumination = _build_illumination(slide_light_pin=args.slide_light_pin)
+        elif args.led_only_blocks:
             illumination = _build_illumination(
                 include_neutral_oblique=True, led_only_blocks=True,
             )
@@ -2682,6 +2899,7 @@ def main(argv: list[str] | None = None) -> int:
                 else {}
             ),
             **({"led_only_blocks": True} if args.led_only_blocks else {}),
+            **({"station": args.station} if args.station != "both" else {}),
             capture_settings_path=_DEFAULT_CAPTURE_SETTINGS_PATH,
         )
     except Exception as exc:
@@ -2732,6 +2950,15 @@ def main(argv: list[str] | None = None) -> int:
         _close_quietly(runtime)
         print(f"Could not start Pi capture runtime: {exc}", file=sys.stderr)
         return 2
+    if args.barcode_camera != "none":
+        try:
+            runtime.attach_barcode_camera(open_barcode_camera(args.barcode_camera))
+            print(f"Barcode camera {args.barcode_camera} scans blocks automatically")
+        except Exception as exc:
+            _close_quietly(runtime)
+            print(f"Could not open the barcode camera {args.barcode_camera}: {exc}",
+                  file=sys.stderr)
+            return 2
 
     # Optional second renderer (ADR 0004). It shares the SAME runtime handle
     # -- constructor injection, no second source of truth -- and reads/writes

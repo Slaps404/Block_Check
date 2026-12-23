@@ -596,13 +596,12 @@ class IlluminationController:
             return self.status()
 
     def prepare_slide_capture(self) -> None:
-        """Clear the point LED and restore the backlight for slide capture.
+        """Clear the point LED; relight the backlight only if toggled on.
 
-        The slide camera uses continuous transmitted/backlight illumination,
-        so the backlight stays on across the slide phase. The point LED is
-        forced low and the current manual/automatic mode is preserved. A
-        physical ``off`` failure is surfaced to the capture error path and the
-        logical state remains on because low was not confirmed.
+        The point LED is forced low and the current manual/automatic mode is
+        preserved. An operator ``backlight_off`` is honoured. A physical
+        ``off`` failure is surfaced to the capture error path and the logical
+        state remains on because low was not confirmed.
         """
         with self._lock:
             self._cancel_manual_timer()
@@ -612,10 +611,7 @@ class IlluminationController:
                 self._last_error = str(exc)
                 raise
             self._logical_output = False
-            if self.backlight is not None:
-                if self.backlight_brightness <= 0.0:
-                    self.backlight_brightness = BACKLIGHT_PREVIEW_BRIGHTNESS
-                self._backlight_restore_enabled = True
+            if self.backlight is not None and self._backlight_restore_enabled:
                 restore_error = self._backlight_preview(force=True)
                 if restore_error is not None:
                     raise IlluminationError(restore_error)
@@ -1077,6 +1073,22 @@ class _GpiozeroCloseMixin:
             self._device.close()
         if off_error is not None:
             raise off_error
+
+
+class NullDigitalOutput:
+    """Stand-in point LED for a slide station that has none."""
+
+    pin = None
+    is_on = False
+
+    def on(self) -> None:
+        pass
+
+    def off(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
 
 
 class GpiozeroDigitalOutput(_GpiozeroCloseMixin):

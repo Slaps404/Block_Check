@@ -630,6 +630,13 @@ def decode_slide_identity(
                 )
                 if result is not None:
                     return result
+
+        # Last resort: small QR with no findable label (e.g. a USB webcam
+        # framed wider than the Pi rig); OpenCV reads codes zxing misses.
+        if adapters is None:
+            result = try_route("full+raw", gray, (opencv,))
+            if result is not None:
+                return result
     except Exception as exc:
         if not candidates:
             empty = select_slide_identity(())

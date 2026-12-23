@@ -715,49 +715,22 @@ class SessionWorkflow:
         self.capture_paused = False
 
     def results_status(self) -> dict[str, object]:
-        """#153/#252: the kiosk relay's live-results seam. Wraps the
-        session's results source into the ``{"work_orders": (...),
-        "rows": [...]}`` shape ``KioskRelay._results_status()`` reads.
-
-        NORMAL keeps ``list_results_ready_work_orders``' batch-atomic reveal.
-        Open Retrieval reads ``list_retrieval_results``, Hybrid modes read
-        ``list_hybrid_results``: every per-slide job across every work order,
-        scored or not, so the results table is reachable the moment Finish
-        Slides closes the bracket rather than after scoring. The mode check
-        reads the durable, resume-carried ``self.session_mode``, never an
-        inference from whether rows happen to exist.
-
-        Runs on the kiosk poll path, which reaches ``_camera_loop``'s bare
-        except if anything escapes, so both branches degrade to empty rows
-        rather than raise."""
+        """Normal reveals finished orders. Retrieval modes show live slide jobs."""
         from kiosk.results_table import evidence_paths_for_capture
 
-        if self.session_mode == SessionMode.OPEN_RETRIEVAL:
+        if self.session_mode == SessionMode.NORMAL:
             try:
-                rows = list(self.store.list_retrieval_results(self.session.number))
-            except Exception:
-                log.warning(
-                    "results_status: list_retrieval_results raised for session "
-                    "%s; degrading to empty rows so the kiosk poll survives",
-                    self.session.number,
-                    exc_info=True,
-                )
-                return {"work_orders": (), "rows": []}
-        elif self.session_mode in (SessionMode.HYBRID, SessionMode.HYBRID_SHADOW):
-            try:
-                rows = list(self.store.list_hybrid_results(self.session.number))
-            except Exception:
-                log.warning(
-                    "results_status: list_hybrid_results raised for session "
-                    "%s; degrading to empty rows so the kiosk poll survives",
-                    self.session.number,
-                    exc_info=True,
-                )
+                rows = self.list_results_ready_work_orders()
+            except AttributeError:
                 return {"work_orders": (), "rows": []}
         else:
             try:
-                rows = list(self.list_results_ready_work_orders())
-            except AttributeError:
+                if self.session_mode == SessionMode.OPEN_RETRIEVAL:
+                    rows = self.store.list_retrieval_results(self.session.number)
+                else:
+                    rows = self.store.list_hybrid_results(self.session.number)
+            except Exception:
+                log.exception("Could not poll results for session %s", self.session.number)
                 return {"work_orders": (), "rows": []}
         work_orders = tuple(sorted({row["work_order_id"] for row in rows}))
         claim_artifacts_dir = self.session.directory / "claim_artifacts"
@@ -906,6 +879,31 @@ class SessionWorkflow:
         return self.snapshot()
 
 
-from session.workflow_public import PUBLIC_SYMBOLS  # noqa: E402
-
-__all__ = list(PUBLIC_SYMBOLS)
+__all__ = [
+    "BlockReadiness",
+    "ClaimOutcome",
+    "FailedBlockWarning",
+    "FramingCalibrationStore",
+    "HttpCaptureClient",
+    "HybridPoolFreezeResult",
+    "LoopbackCaptureReceiver",
+    "PiOutbox",
+    "ProcessingStore",
+    "RecaptureOutcome",
+    "ScanOutcome",
+    "SessionIdentity",
+    "SessionSummary",
+    "SessionWorkflow",
+    "SlideQRResult",
+    "UploadReceipt",
+    "WorkOrderScoringResult",
+    "WorkflowEvent",
+    "WorkflowSnapshot",
+    "default_debug_snap_dir",
+    "default_work_order_scorer",
+    "format_profile_summary_row",
+    "open_saved_image",
+    "save_debug_snap",
+    "_RPC_METHODS",
+    "build_slide_image_overlay",
+]

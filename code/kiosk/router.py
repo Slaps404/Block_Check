@@ -68,6 +68,10 @@ def select_screen(state: Mapping) -> str:
     if phase == "finalized":
         return "21" if state.get("engaged", False) else "01"
 
+    # Two-station split: the other station owns this phase.
+    if state.get("station_waiting"):
+        return "station_waiting"
+
     # The Pi capture state is the immediate operator-safety instruction. A
     # delayed work-order status poll must never replace an active retrieval slide
     # capture or removal prompt with the between-orders preview. Retrieval modes

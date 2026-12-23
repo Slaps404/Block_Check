@@ -26,25 +26,6 @@ if TYPE_CHECKING:
     from session.workflow import ProcessingStore
 
 
-# `_RPC_METHODS` (the getattr-free dispatch whitelist -- a plain dict of
-# name -> callable is the SOLE authority for what a remote caller can
-# trigger, so a typo'd or malicious method name can never reach a real (and
-# possibly private/dunder) attribute via getattr/eval) and `_RPC_ARITY` (the
-# accepted positional-argument count per method, validated at the envelope
-# boundary so malformed requests become stable JSON 400 responses instead of
-# leaking IndexError out of a request-handler thread) are now DERIVED from
-# the single declarative table in `transport.rpc_table` -- see that module's
-# docstring for the full design. `receive_capture` and `snapshot` are
-# deliberately absent from the table: they keep their existing explicit
-# `/captures` and `/status` routes and are not reachable via /rpc.
-#
-# `_BARE_DICT_TUPLE_METHODS` -- methods whose result is a tuple of plain
-# dicts (SQLite rows already ``dict()``-ed), which must always serialize as
-# a *bare* JSON list even when empty, because the client decodes them with
-# ``tuple(json.loads(...))`` rather than ``store_wire.loads_list`` -- is
-# likewise derived, from each op's ``bare_dict_tuple`` flag.
-
-
 def _debug_snap_meta(header: str | None) -> dict[str, str] | None:
     """Decode the optional snap-manifest header into string fields."""
     if not header:
@@ -56,50 +37,18 @@ def _debug_snap_meta(header: str | None) -> dict[str, str] | None:
 
 
 def _serialize_rpc_result(result: object) -> str:
-    """Encode one store return value for the /rpc response body.
-
-    Dataclasses and homogeneous dataclass sequences round-trip through the
-    self-describing store_wire envelope so the caller can `store_wire.loads`
-    them back into typed instances. `get_set`/`slide_captures` return plain
-    dicts (SQLite rows already ``dict()``-ed) with no dataclass to name, so
-    those pass through as bare JSON instead.
-    """
-    if result is None:
-        return json.dumps(None)
+    """Typed rows need a wire envelope. Plain result rows use JSON arrays."""
     if is_dataclass(result) and not isinstance(result, type):
         return store_wire.dumps(result)
-    if isinstance(result, (tuple, list)):
-        if any(isinstance(item, dict) for item in result):
-            return json.dumps(store_wire.passthrough_dict_tuple(result))
+    if isinstance(result, (tuple, list)) and not any(isinstance(row, dict) for row in result):
         return store_wire.dumps_list(result)
-    if isinstance(result, dict):
-        return json.dumps(store_wire.passthrough_dict(result))
-    if isinstance(result, (bool, int, float, str)):
-        return json.dumps(result)
-    raise TypeError(f"cannot serialize rpc result of type {type(result)!r}")
+    return json.dumps(result)
 
 
 def _dispatch_rpc(
     store: "ProcessingStore", session_number: int, handler: BaseHTTPRequestHandler
 ) -> bytes:
-    """Decode one JSON-RPC envelope, dispatch via the getattr-free whitelist
-    above, and return the response body. Also sets the response status on
-    `handler`, so the caller only has to write the shared header tail.
-
-    The 400 vs 500 split is deliberate: 400 means the *request* is wrong
-    (bad JSON, unknown method, a store call rejecting its own arguments) and
-    retrying the identical request will never help. 500 means the
-    whitelisted store call hit an infrastructure failure (disk I/O, a
-    broken runtime invariant) where an identical retry might succeed.
-
-    #269 FIX2b: `sqlite3.Error` (e.g. `OperationalError`) is caught here
-    too. Before this, neither this 500 handler nor the 400 handler above
-    caught it, so a SQL-layer defect (a legacy-schema migration gap, or any
-    future one) escaped this method entirely -- the stdlib request-handler
-    thread prints a bare traceback and drops the connection with no HTTP
-    response at all, which no client-side retry/timeout logic can recover
-    from.
-    """
+    """Reject bad commands with 400. Infrastructure failures get a retryable 500."""
     try:
         size = int(handler.headers.get("Content-Length", "0"))
         raw = handler.rfile.read(size)
@@ -130,9 +79,7 @@ def _dispatch_rpc(
             )
         result = rpc_method(store, session_number, args, request_id)
         if method in _BARE_DICT_TUPLE_METHODS:
-            payload = json.dumps(
-                store_wire.passthrough_dict_tuple(result)
-            ).encode("utf-8")
+            payload = json.dumps(result).encode("utf-8")
         else:
             payload = _serialize_rpc_result(result).encode("utf-8")
         handler.send_response(200)
@@ -286,16 +233,21 @@ class LoopbackCaptureReceiver:
                 try:
                     parsed = urlsplit(self.path)
                     parts = parsed.path.strip("/").split("/")
-                    if len(parts) != 3 or parts[0] != "sessions":
-                        raise ValueError("unknown receiver path")
-                    session_number = int(parts[1])
-                    if parts[2] == "status":
-                        session = outer.store.resume_session(session_number)
+                    if parts == ["sessions", "latest"]:
+                        # A second station PC asks which session to attach to.
+                        payload = json.dumps(
+                            {"session": outer.store.latest_session_number()}
+                        ).encode("utf-8")
+                        content_type = "application/json"
+                        self.send_response(200)
+                    elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "status":
+                        session = outer.store.resume_session(int(parts[1]))
                         snapshot = outer.store.snapshot(session)
                         payload = json.dumps(asdict(snapshot), default=str).encode("utf-8")
                         content_type = "application/json"
                         self.send_response(200)
-                    elif parts[2] == "evidence":
+                    elif len(parts) == 3 and parts[0] == "sessions" and parts[2] == "evidence":
+                        session_number = int(parts[1])
                         artifact_path = parse_qs(parsed.query).get("path", [""])[0]
                         payload = outer.store.results_evidence_bytes(
                             session_number, artifact_path

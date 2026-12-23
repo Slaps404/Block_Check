@@ -164,6 +164,7 @@ class KioskRelay:
             # shape as `open_retrieval` above. The router does not branch on
             # this key yet.
             "mode": self._mode_value(),
+            "station_waiting": getattr(self._handle, "station_waiting", None),
         }
         state["effective_engaged"] = effective_engaged(state)
         state["screen"] = select_screen(state)

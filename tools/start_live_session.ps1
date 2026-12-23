@@ -57,6 +57,17 @@ $ProfileMode = $false
 $AllowOccupiedBaseline = $false
 $SkipRemovalWait = $false
 $CameraProfile = 'imx477'
+$SlideCamera = 'pi'
+$SlideCameraIndex = -1
+$BlockCamera = 'pi'
+$BlockCameraNum = 0
+$Station = 'both'
+$SlideLightPin = -1
+$BarcodeCamera = 'none'
+$BlockHost = $null
+$SlideHost = $null
+$SlideCapture = 'pi'
+$LightServicePort = 8090
 $Resume = $null
 $Session = $null
 $ShowHelp = $false
@@ -76,7 +87,7 @@ Usage:
 Options:
   --session N              Pi session number (required for pi mode)
   --resume N               Full mode: run_receiver.py --resume N (not --start-session)
-  --receiver-url URL       Receiver URL passed to the Pi (default: $ReceiverUrl)
+  --receiver-url URL       Receiver URL the PC binds and the Pis call (default: $ReceiverUrl)
   --receiver-root PATH     Receiver --root relative to repo (default: $ReceiverRoot)
   --ssh-user USER          SSH user (default: $SshUser)
   --ssh-host HOST          SSH host (default: $SshHost)
@@ -96,7 +107,18 @@ Options:
   --profile                Print per-stage capture timings + persist profile_summary.csv (#168) on the Pi
   --allow-occupied-baseline  Skip empty-tray occupancy check (barcode collection with cassette on tray)
   --skip-removal-wait      Blocks only: return to Scan Block right after a capture (no removal wait)
-  --camera-profile NAME    Still sizes: imx477 (default HQ) or imx219 / v2.1 (Camera Module v2.1 smoke)
+  --camera-profile NAME    Still sizes: imx477 (default HQ), imx219 / v2.1 (Camera Module v2.1 smoke) or imx708 / 708 (Camera Module 3 smoke)
+  --slide-camera NAME      Slide camera: pi (default) or usb (e.g. Logitech C920 on the Pi)
+  --slide-camera-index N   /dev/videoN of the USB slide camera (default: auto-detect)
+  --block-camera NAME      Block camera: pi (default) or usb (needs --slide-camera usb)
+  --block-camera-num N     Pi camera for blocks: 0 = CAM/DISP 0 (default), 1 = CAM/DISP 1
+  --station NAME           both (default), block, or slide (two-station split)
+  --slide-light-pin BCM    Slide station light pin (default 17 = physical pin 11)
+  --barcode-camera SPEC    none (default), pi:N or usb[:N]: camera that scans block labels
+  --block-host IP          Two-station: block station Pi (kiosk tunnel on --local-tunnel-port)
+  --slide-host IP          Two-station: slide station Pi (kiosk tunnel on --local-tunnel-port + 1)
+  --slide-capture WHERE    pi (default): the slide Pi captures. pc: this PC captures slides with
+                           its USB webcam and the slide Pi only switches the light
 
   --open-retrieval/--hybrid/--hybrid-shadow are mutually exclusive.
   -h, --help               Show this help
@@ -220,6 +242,61 @@ function Parse-RestArgs {
             }
             '^--camera-profile$' {
                 $script:CameraProfile = Get-NextArg $List $i $a
+                $i += 2
+            }
+            '^--slide-camera$' {
+                $script:SlideCamera = Get-NextArg $List $i $a
+                if ($script:SlideCamera -notin @('pi', 'usb')) {
+                    throw "--slide-camera must be pi or usb (got $($script:SlideCamera))"
+                }
+                $i += 2
+            }
+            '^--block-camera$' {
+                $script:BlockCamera = Get-NextArg $List $i $a
+                if ($script:BlockCamera -notin @('pi', 'usb')) {
+                    throw "--block-camera must be pi or usb (got $($script:BlockCamera))"
+                }
+                $i += 2
+            }
+            '^--station$' {
+                $script:Station = Get-NextArg $List $i $a
+                if ($script:Station -notin @('both', 'block', 'slide')) {
+                    throw "--station must be both, block or slide (got $($script:Station))"
+                }
+                $i += 2
+            }
+            '^--slide-light-pin$' {
+                $script:SlideLightPin = [int](Get-NextArg $List $i $a)
+                $i += 2
+            }
+            '^--block-camera-num$' {
+                $script:BlockCameraNum = [int](Get-NextArg $List $i $a)
+                $i += 2
+            }
+            '^--block-host$' {
+                $script:BlockHost = Get-NextArg $List $i $a
+                $i += 2
+            }
+            '^--slide-host$' {
+                $script:SlideHost = Get-NextArg $List $i $a
+                $i += 2
+            }
+            '^--slide-capture$' {
+                $script:SlideCapture = Get-NextArg $List $i $a
+                if ($script:SlideCapture -notin @('pi', 'pc')) {
+                    throw "--slide-capture must be pi or pc (got $($script:SlideCapture))"
+                }
+                $i += 2
+            }
+            '^--barcode-camera$' {
+                $script:BarcodeCamera = Get-NextArg $List $i $a
+                if ($script:BarcodeCamera -notmatch '^(none|pi:\d+|usb(:\d+)?)$') {
+                    throw "--barcode-camera must be none, pi:N, usb or usb:N (got $($script:BarcodeCamera))"
+                }
+                $i += 2
+            }
+            '^--slide-camera-index$' {
+                $script:SlideCameraIndex = [int](Get-NextArg $List $i $a)
                 $i += 2
             }
             default {
@@ -473,6 +550,9 @@ function Start-ReceiverWindow {
 
     $sessionArgs = Get-ReceiverSessionArgs -ResumeSession $ResumeSession `
         -OpenRetrieval $OpenRetrieval -Hybrid $Hybrid -HybridShadow $HybridShadow
+    # Bind where --receiver-url points (e.g. the PC's Wi-Fi IP for two stations).
+    $bindUri = [System.Uri]$ReceiverUrl
+    $sessionArgs = "--host $($bindUri.Host) --port $($bindUri.Port) $sessionArgs"
 
     # New console: run receiver and tee stdout/stderr into the log we poll.
     # PYTHONUNBUFFERED is required: when stdout is piped, Python block-buffers
@@ -585,7 +665,14 @@ function Build-RemotePiCommand {
         [bool]$ProfileMode = $false,
         [bool]$AllowOccupiedBaseline = $false,
         [bool]$SkipRemovalWait = $false,
-        [string]$CameraProfile = 'imx477'
+        [string]$CameraProfile = 'imx477',
+        [string]$SlideCamera = 'pi',
+        [int]$SlideCameraIndex = -1,
+        [string]$BlockCamera = 'pi',
+        [int]$BlockCameraNum = 0,
+        [string]$Station = 'both',
+        [int]$SlideLightPin = -1,
+        [string]$BarcodeCamera = 'none'
     )
 
     $startChromiumFlag = if ($StartChromium) { '1' } else { '0' }
@@ -601,6 +688,30 @@ function Build-RemotePiCommand {
     $skipRemovalWaitFlag = if ($SkipRemovalWait) { ' --skip-removal-wait' } else { '' }
     Assert-SafeCameraProfile $CameraProfile 'CameraProfile'
     $cameraProfileFlag = " --camera-profile $(ConvertTo-BashSingleQuoted $CameraProfile)"
+    $slideCameraFlag = ''
+    if ($SlideCamera -eq 'usb') {
+        $slideCameraFlag = " --slide-camera 'usb'"
+        if ($SlideCameraIndex -ge 0) {
+            $slideCameraFlag += " --slide-camera-index $([int]$SlideCameraIndex)"
+        }
+        if ($BlockCamera -eq 'usb') {
+            $slideCameraFlag += " --block-camera 'usb'"
+        }
+    }
+    elseif ($SlideCamera -ne 'pi') {
+        throw "SlideCamera must be pi or usb (got $SlideCamera)"
+    }
+    if ($Station -notin @('both', 'block', 'slide')) {
+        throw "Station must be both, block or slide (got $Station)"
+    }
+    $stationFlag = ''
+    if ($Station -ne 'both') { $stationFlag = " --station '$Station'" }
+    if ($SlideLightPin -ge 0) { $stationFlag += " --slide-light-pin $([int]$SlideLightPin)" }
+    if ($BlockCameraNum -gt 0) { $stationFlag += " --block-camera-num $([int]$BlockCameraNum)" }
+    if ($BarcodeCamera -notmatch '^(none|pi:\d+|usb(:\d+)?)$') {
+        throw "BarcodeCamera must be none, pi:N, usb or usb:N (got $BarcodeCamera)"
+    }
+    if ($BarcodeCamera -ne 'none') { $stationFlag += " --barcode-camera '$BarcodeCamera'" }
     # Values are embedded inside a single-quoted bash -lc string; validate first.
     $script = @"
 set -e
@@ -678,9 +789,139 @@ if [ "`$START_CHROMIUM" = "1" ]; then
 fi
 echo "NOTE: Pi must have run_pi_session.py --kiosk (KioskServer). Without it, argparse exits immediately."
 echo "Starting Pi session $SessionNumber against $Url (--kiosk)"
-exec ./venv/bin/python tools/run_pi_session.py --receiver-url $(ConvertTo-BashSingleQuoted $Url) --session $SessionNumber --kiosk$reviewCapturesFlag$tripleCaptureFlag$ledOnlyBlocksFlag$openRetrievalFlag$hybridFlag$hybridShadowFlag$profileFlag$allowOccupiedBaselineFlag$skipRemovalWaitFlag$cameraProfileFlag
+exec ./venv/bin/python tools/run_pi_session.py --receiver-url $(ConvertTo-BashSingleQuoted $Url) --session $SessionNumber --kiosk$reviewCapturesFlag$tripleCaptureFlag$ledOnlyBlocksFlag$openRetrievalFlag$hybridFlag$hybridShadowFlag$profileFlag$allowOccupiedBaselineFlag$skipRemovalWaitFlag$cameraProfileFlag$slideCameraFlag$stationFlag
 "@
     return (ConvertTo-UnixNewlines -Text $script)
+}
+
+function Get-StationLaunches {
+    # One entry per station host; empty means the classic single-Pi launch.
+    param(
+        [string]$BlockHost,
+        [string]$SlideHost,
+        [int]$BasePort,
+        [string]$SlideCapture = 'pi'
+    )
+    $launches = @()
+    if ($BlockHost) {
+        $launches += , @{ Station = 'block'; Host = $BlockHost; LocalPort = $BasePort; Where = 'ssh' }
+    }
+    if ($SlideHost) {
+        # pc: the slide station runs on this PC; the slide host only serves the light.
+        $where = if ($SlideCapture -eq 'pc') { 'local' } else { 'ssh' }
+        $launches += , @{ Station = 'slide'; Host = $SlideHost; LocalPort = $BasePort + 1; Where = $where }
+    }
+    return , $launches
+}
+
+function Build-LightServiceCommand {
+    # Bash for the slide Pi: free the pin from a stale service, then serve the light.
+    param(
+        [string]$Repo,
+        [string]$BindHost,
+        [int]$Port,
+        [int]$Pin
+    )
+    Assert-SafeSshToken -Value $BindHost -Name 'Light service host'
+    $script = @"
+set -e
+cd $(ConvertTo-BashSingleQuoted $Repo)
+STALE=`$(pgrep -f 'tools/run_light_service.py' || true)
+if [ -n "`$STALE" ]; then kill `$STALE 2>/dev/null || true; sleep 1; fi
+exec ./venv/bin/python tools/run_light_service.py --bind $(ConvertTo-BashSingleQuoted $BindHost) --port $([int]$Port) --pin $([int]$Pin)
+"@
+    return (ConvertTo-UnixNewlines -Text $script)
+}
+
+function Get-LocalSlideArgs {
+    # run_pi_session.py arguments for a slide station on this PC (webcam + remote light).
+    param(
+        [string]$Url,
+        [int]$SessionNumber,
+        [int]$KioskPort,
+        [string]$LightUrl
+    )
+    $argList = @('tools\run_pi_session.py', '--receiver-url', $Url, '--session', "$SessionNumber",
+        '--kiosk', '--kiosk-port', "$KioskPort", '--station', 'slide',
+        '--slide-camera', 'usb', '--slide-light', "remote:$LightUrl",
+        '--camera-profile', $CameraProfile)
+    if ($SlideCameraIndex -ge 0) { $argList += @('--slide-camera-index', "$SlideCameraIndex") }
+    if ($ReviewCaptures) { $argList += '--review-captures' }
+    if ($OpenRetrieval) { $argList += '--open-retrieval' }
+    if ($Hybrid) { $argList += '--hybrid' }
+    if ($HybridShadow) { $argList += '--hybrid-shadow' }
+    if ($ProfileMode) { $argList += '--profile' }
+    if ($AllowOccupiedBaseline) { $argList += '--allow-occupied-baseline' }
+    return , $argList
+}
+
+function Wait-LightService {
+    param([string]$Url, [int]$TimeoutSec = 60)
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ((Get-Date) -lt $deadline) {
+        try {
+            Invoke-WebRequest -Uri "$Url/state" -TimeoutSec 2 -UseBasicParsing | Out-Null
+            return
+        }
+        catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    throw "Light service at $Url did not answer within ${TimeoutSec}s (check its SSH window)."
+}
+
+function Start-LocalSlideStation {
+    # Light service on the slide Pi first (RemoteLight fails fast without it), then the PC station.
+    param([hashtable]$Launch)
+    $target = "$SshUser@$($Launch.Host)"
+    $pin = if ($SlideLightPin -ge 0) { $SlideLightPin } else { 17 }
+    $lightCmd = Build-LightServiceCommand -Repo $PiRepo -BindHost $Launch.Host `
+        -Port $LightServicePort -Pin $pin
+    Start-Process -FilePath 'ssh' -ArgumentList @('-t', $target, (Get-SshRunner -Remote $lightCmd)) | Out-Null
+    $lightUrl = "http://$($Launch.Host):$LightServicePort"
+    Write-Host "Slide light service: $lightUrl (BCM $pin on $target)"
+    Wait-LightService -Url $lightUrl
+    $argList = Get-LocalSlideArgs -Url $ReceiverUrl -SessionNumber $Session `
+        -KioskPort $Launch.LocalPort -LightUrl $lightUrl
+    $quoted = ($argList | ForEach-Object { ConvertTo-PsSingleQuoted $_ }) -join ' '
+    $inner = "Set-Location -LiteralPath $(ConvertTo-PsSingleQuoted $RepoRoot); & $(ConvertTo-PsSingleQuoted $Python) $quoted"
+    $proc = Start-Process -FilePath 'powershell.exe' -WorkingDirectory $RepoRoot -ArgumentList @(
+        '-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-Command', $inner
+    ) -PassThru
+    Write-Host "slide station: this PC (kiosk http://127.0.0.1:$($Launch.LocalPort), pid $($proc.Id))"
+    return $proc
+}
+
+function Get-SshRunner {
+    # base64 keeps nested quotes intact through Windows OpenSSH's re-wrapping.
+    param([string]$Remote)
+    $remoteB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Remote))
+    # Single-quoted so PowerShell leaves bash's $$ (PID) alone.
+    $runner = 'echo ' + $remoteB64 + ' | base64 -d > /tmp/lji-live-session.$$.sh && exec bash /tmp/lji-live-session.$$.sh'
+    return "bash -lc " + (ConvertTo-BashSingleQuoted $runner)
+}
+
+function Get-StationPiCommand {
+    # Station-specific Build-RemotePiCommand: block options to the block Pi, slide options to the slide Pi.
+    param([hashtable]$Launch)
+    $isBlock = $Launch.Station -eq 'block'
+    return Build-RemotePiCommand -Repo $PiRepo -Url $ReceiverUrl `
+        -SessionNumber $Session -ChromiumUrl $KioskUrl `
+        -StartChromium (-not $NoChromium) -DelaySec $ChromiumDelaySec `
+        -KillStalePiSession (-not $KeepPiSession) -ReviewCaptures $ReviewCaptures `
+        -TripleCapture ($isBlock -and $TripleCapture) `
+        -LedOnlyBlocks ($isBlock -and $LedOnlyBlocks) `
+        -OpenRetrieval $OpenRetrieval -Hybrid $Hybrid -HybridShadow $HybridShadow `
+        -ProfileMode $ProfileMode -AllowOccupiedBaseline $AllowOccupiedBaseline `
+        -SkipRemovalWait ($isBlock -and $SkipRemovalWait) `
+        -CameraProfile $CameraProfile `
+        -SlideCamera $(if ($isBlock) { 'pi' } else { $SlideCamera }) `
+        -SlideCameraIndex $(if ($isBlock) { -1 } else { $SlideCameraIndex }) `
+        -BlockCamera $(if ($isBlock) { $BlockCamera } else { 'pi' }) `
+        -BlockCameraNum $(if ($isBlock) { $BlockCameraNum } else { 0 }) `
+        -Station $Launch.Station `
+        -SlideLightPin $(if ($isBlock) { -1 } else { $SlideLightPin }) `
+        -BarcodeCamera $(if ($isBlock) { $BarcodeCamera } else { 'none' })
 }
 
 # ---------------------------------------------------------------------------
@@ -729,6 +970,14 @@ try {
     if ($null -ne $Session) {
         Assert-SafeInt -Value $Session -Name '--session'
     }
+    if ($BlockHost) { Assert-SafeSshToken -Value $BlockHost -Name 'Block host' }
+    if ($SlideHost) { Assert-SafeSshToken -Value $SlideHost -Name 'Slide host' }
+    if (($BlockHost -or $SlideHost) -and $Station -ne 'both') {
+        throw '--block-host/--slide-host set each station; do not also pass --station'
+    }
+    if ($SlideCapture -eq 'pc' -and -not $SlideHost) {
+        throw '--slide-capture pc needs --slide-host (the Pi that switches the slide light)'
+    }
 }
 catch {
     Write-Host $_ -ForegroundColor Red
@@ -747,8 +996,11 @@ if ($Mode -eq 'full' -and ($null -ne $Resume) -and ($null -ne $Session)) {
     exit 2
 }
 
+$stationLaunches = Get-StationLaunches -BlockHost $BlockHost -SlideHost $SlideHost `
+    -BasePort $LocalTunnelPort -SlideCapture $SlideCapture
 $sshTarget = "$SshUser@$SshHost"
 $tunnelProc = $null
+$stationTunnels = @()
 $receiverProc = $null
 $sshExit = 0
 $failed = $false
@@ -776,7 +1028,40 @@ try {
         }
     }
 
-    if (-not $NoTunnel) {
+    if ($stationLaunches.Count -gt 0) {
+        # Two-station: every station after the first gets its own SSH console window.
+        $foreground = $null
+        $localStation = $null
+        foreach ($launch in $stationLaunches) {
+            if ($launch.Where -eq 'local') {
+                $localStation = Start-LocalSlideStation -Launch $launch
+                continue
+            }
+            $target = "$SshUser@$($launch.Host)"
+            if (-not $NoTunnel) {
+                $stationTunnels += Start-LaptopTunnel -Target $target `
+                    -LocalPort $launch.LocalPort -RemotePort $RemoteKioskPort
+            }
+            $bashLc = Get-SshRunner -Remote (Get-StationPiCommand -Launch $launch)
+            Write-Host "$($launch.Station) station: $target (kiosk http://127.0.0.1:$($launch.LocalPort))"
+            if ($null -eq $foreground) {
+                $foreground = @{ Target = $target; BashLc = $bashLc }
+            }
+            else {
+                Start-Process -FilePath 'ssh' -ArgumentList @('-t', $target, $bashLc) | Out-Null
+            }
+        }
+        if ($null -ne $foreground) {
+            Write-Host "Opening interactive SSH to the first station; the other runs in its own window."
+            & ssh -t $foreground.Target $foreground.BashLc
+            $sshExit = $LASTEXITCODE
+        }
+        elseif ($null -ne $localStation) {
+            Write-Host "Slide station runs in its own window on this PC; waiting for it to exit."
+            $localStation.WaitForExit()
+        }
+    }
+    elseif (-not $NoTunnel) {
         $tunnelProc = Start-LaptopTunnel -Target $sshTarget `
             -LocalPort $LocalTunnelPort -RemotePort $RemoteKioskPort
         if ($tunnelProc) {
@@ -807,6 +1092,7 @@ try {
         Write-Host "Manual tunnel: ssh -N -L ${LocalTunnelPort}:127.0.0.1:${RemoteKioskPort} $sshTarget"
     }
 
+    if ($stationLaunches.Count -eq 0) {
     $remote = Build-RemotePiCommand -Repo $PiRepo -Url $ReceiverUrl `
         -SessionNumber $Session -ChromiumUrl $KioskUrl `
         -StartChromium (-not $NoChromium) -DelaySec $ChromiumDelaySec `
@@ -816,7 +1102,9 @@ try {
         -OpenRetrieval $OpenRetrieval -Hybrid $Hybrid -HybridShadow $HybridShadow `
         -ProfileMode $ProfileMode -AllowOccupiedBaseline $AllowOccupiedBaseline `
         -SkipRemovalWait $SkipRemovalWait `
-        -CameraProfile $CameraProfile
+        -CameraProfile $CameraProfile `
+        -SlideCamera $SlideCamera -SlideCameraIndex $SlideCameraIndex -BlockCamera $BlockCamera `
+        -BlockCameraNum $BlockCameraNum -Station $Station -SlideLightPin $SlideLightPin -BarcodeCamera $BarcodeCamera
 
     Write-Host ""
     Write-Host "Opening interactive SSH. Pi console (pi>) will take over."
@@ -838,12 +1126,16 @@ try {
     $bashLc = "bash -lc " + (ConvertTo-BashSingleQuoted $remoteRunner)
     & ssh -t $sshTarget $bashLc
     $sshExit = $LASTEXITCODE
+    }
 }
 catch {
     $failed = $true
     Write-Host $_ -ForegroundColor Red
 }
 finally {
+    foreach ($proc in $stationTunnels) {
+        Stop-ManagedProcessTree -Process $proc -Label 'station tunnel'
+    }
     Stop-ManagedProcessTree -Process $tunnelProc -Label 'laptop tunnel'
     Stop-ManagedProcessTree -Process $receiverProc -Label 'receiver'
 }

@@ -1,0 +1,12 @@
+numpy==2.5.0
+opencv-python==4.13.0.92
+scipy==1.18.0
+scikit-image==0.26.0
+zxing-cpp==3.0.0
+pillow==12.2.0
+imageio==2.37.3
+networkx==3.6.1
+tifffile==2026.6.1
+packaging==26.2
+lazy-loader==0.5
+matplotlib==3.11.0
