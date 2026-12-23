@@ -9,32 +9,58 @@ results for clinical decisions.
 
 | Station | Hardware | Local screen |
 | --- | --- | --- |
-| Block PC | Ethernet to Pi 5 with imaging camera on CAM 0 and barcode camera on CAM 1 | [Block kiosk](http://localhost:8080/) |
-| Slide PC | C920 on PC USB, Ethernet to Pi 3B+ controlling the LED through a MOSFET on BCM 17 | [Slide kiosk](http://localhost:8081/) |
+| Block PC | Wi-Fi or Ethernet to Pi 5 with imaging camera on CAM 0 and barcode camera on CAM 1 | [Block kiosk](http://localhost:8080/) |
+| Slide PC | C920 on PC USB, Wi-Fi or Ethernet to Pi 3B+ controlling the LED through a MOSFET on BCM 17 | [Slide kiosk](http://localhost:8081/) |
 
 For slides alone, complete steps 1–4 and use **Standalone slides** below.
 For pairing, also complete step 5. Set up [Mac access](#mac-access) before leaving the lab.
 
 ## 1. Connect the stations
 
-Keep both PCs on the same approved lab network over Wi-Fi. Use a separate
-direct Ethernet cable from each PC to its own Pi. Power each Pi separately.
+### Wi-Fi (recommended for this rollout)
+
+Connect **both PCs and both Pis to approved lab Wi-Fi**. Leave IPv4 on
+automatic (DHCP). Each device needs its own address. Ask IT for DHCP
+reservations so the saved addresses stay valid. No Ethernet setup is needed.
+
+1. On each Pi use the desktop network menu to join Wi-Fi. For a headless
+   Pi with a local console, use `sudo nmtui` and select **Activate a
+   connection**. Ask IT about enrollment if the lab uses managed Wi-Fi.
+2. Run `hostname` and `ip -4 addr show wlan0` on each Pi. Record the
+   `inet` address before the slash beside the correct role (Pi 5 or Pi 3B+).
+   On each PC use `ipconfig` to find the Wi-Fi IPv4 address.
+3. Verify the lab permits device-to-device traffic. Guest Wi-Fi can isolate
+   clients even when all four devices have internet access. Ask IT to limit
+   access to the following paths before starting the services.
+
+| From | To | Needed for |
+| --- | --- | --- |
+| Each PC | Its own Pi | Ping for launcher checks and TCP 22 for SSH |
+| Block Pi | Block PC | TCP 8077 for images and session updates |
+| Slide PC | Slide Pi | TCP 8090 for LED control |
+| Slide PC | Block PC | TCP 22 for the paired session tunnel |
+
+The receiver and light service use HTTP. Use a restricted lab network and
+limit inbound access to the listed devices. If the network cannot isolate
+these services, stop and ask IT before using them. Keep the kiosks local.
+
+### Optional direct Ethernet for either Pi
+
+Keep both PCs on lab Wi-Fi for pairing. To move one Pi off Wi-Fi, connect
+it directly to its own PC with an Ethernet cable and power it separately.
+Use an unused subnet that does not overlap Wi-Fi or VPN routes.
 
 | Interface | Example manual IPv4 | Subnet mask | Gateway and DNS |
 | --- | --- | --- | --- |
 | PC Ethernet | 192.168.50.1 | 255.255.255.0 | Leave blank |
 | Pi Ethernet | 192.168.50.2 | 255.255.255.0 | Leave blank |
 
-In Windows Ethernet settings edit **IP assignment → Manual → IPv4**.
-On each Pi use the wired connection's IPv4 settings. Keep Wi-Fi on automatic.
-Use this example only if the subnet is unused by Wi-Fi and VPN. Reuse these
-addresses only on separate cables. Verify both Pis individually.
-
-**Can the Pi 5 use Wi-Fi?** Yes, if IT allows device-to-device traffic.
-Use its actual reserved Wi-Fi IPv4 address in setup. The launcher checks ping
-and needs SSH to the Pi. The Pi must reach the receiver on the block PC over
-TCP 8077. Restrict that rule to the block Pi. Use the receiver address printed
-at launch in step 5. Direct Ethernet keeps image traffic off shared Wi-Fi.
+On Windows open **Ethernet → IP assignment → Edit → Manual → IPv4**.
+On the Pi edit the wired connection's IPv4 settings. Only reuse this pair
+of addresses on separate, isolated cables. Verify the wired connection
+before disconnecting Pi Wi-Fi. Use the wired Pi address in steps 2–5 and
+restrict the corresponding Pi traffic to the direct link. If switching an
+existing station, run **LJI Block Check - change setup** to update its Pi IP.
 
 ## 2. Install on each Windows PC
 
@@ -60,7 +86,7 @@ environment and adds shortcuts under **Start → LJI Block Check**.
 
 | Installer prompt | Block PC | Slide PC |
 | --- | --- | --- |
-| Slide Pi IPv4 | Press Enter to skip | Slide Pi address, e.g. `192.168.50.2` |
+| Slide Pi IPv4 | Press Enter to skip | Pi 3B+ IPv4 from step 1 |
 | C920 index | Skipped | Try `0` for one webcam. Check `1` if the laptop camera opens. |
 
 The installer skips these prompts if settings already exist. Use **LJI Block
@@ -75,9 +101,10 @@ approved public key authorized on its Pi. Verify the host key fingerprint
 against the Pi console before accepting. From PowerShell test the actual Pi IP
 
 ```powershell
-ping -n 1 192.168.50.2
-ssh esears@192.168.50.2 hostname
-ssh -o BatchMode=yes esears@192.168.50.2 hostname
+$PiIP = Read-Host "This station's Pi IPv4"
+ping -n 1 $PiIP
+ssh esears@$PiIP hostname
+ssh -o BatchMode=yes esears@$PiIP hostname
 ```
 
 Both SSH commands should print the intended Pi name. If the last one fails,
@@ -90,7 +117,7 @@ local code. From the clean public Windows install folder, the following
 replaces same-named runtime files on the Pi
 
 ```powershell
-scp -r code tools esears@192.168.50.2:ljiblockcheck/
+scp -r code tools esears@${PiIP}:ljiblockcheck/
 ```
 
 **Fresh Pi** — use Raspberry Pi OS with internet access during installation.
@@ -109,10 +136,10 @@ python3 -m venv --system-site-packages venv
 
 Use the Pi's own Python environment. On the Pi 5, run
 `rpicam-hello --list-cameras` and confirm both camera models and indices.
-From Windows verify the installed runtime on each Pi
+From the same Windows PowerShell window verify the installed runtime on each Pi
 
 ```powershell
-ssh esears@192.168.50.2 "cd ~/ljiblockcheck && ./venv/bin/python tools/run_pi_session.py --help"
+ssh esears@$PiIP "cd ~/ljiblockcheck && ./venv/bin/python tools/run_pi_session.py --help"
 ```
 
 ## 4. Tune the slide camera
@@ -148,12 +175,17 @@ Keep ports 8077, 8080, 8081 and 8090 off the public internet.
 1. **Block PC** — open **LJI Block Check - change setup**. Choose `block`,
    enter the Pi 5 IP and choose the CAM 0 model, `imx477` for HQ or `imx708`
    for Camera Module 3. Record the printed receiver IP and session number.
-2. **Slide PC** — in PowerShell replace `USER` and `BLOCK_HOST` with the
-   approved Windows login and block PC lab hostname. Replace `192.168.50.1`
-   with the receiver IP from step 1 if different. Keep this window open.
+2. **Slide PC** — in PowerShell enter the block PC's Wi-Fi address for
+   SSH and its printed receiver address for the tunnel destination. With
+   Wi-Fi only, these are usually the same. With a wired block Pi, the
+   receiver address is the block PC's Ethernet IP (e.g. `192.168.50.1`).
+   Keep this window open.
 
    ```powershell
-   ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8077:192.168.50.1:8077 USER@BLOCK_HOST
+   $BlockIP = Read-Host "Block PC Wi-Fi IPv4"
+   $ReceiverIP = Read-Host "Receiver IPv4 printed by block launcher"
+   $Login = Read-Host "Block PC user"
+   ssh -N -o ExitOnForwardFailure=yes -L "127.0.0.1:8077:${ReceiverIP}:8077" "$Login@$BlockIP"
    ```
 
 3. In a second slide PC PowerShell window run
@@ -168,12 +200,14 @@ Keep ports 8077, 8080, 8081 and 8090 off the public internet.
 4. **Slide PC** — open **LJI Block Check - change setup**. Choose `slide`,
    enter the slide Pi IP, select `pc` for photos and enter the verified
    C920 index. **Enter `127.0.0.1` for Main PC** when using the tunnel.
-   The printed Ethernet address would point back to the slide PC on
-   separate direct links.
+   This address points to the local end of the SSH tunnel.
 5. **First paired test** — calibrate with empty fields as prompted. Capture
    a test block, finish block intake, wait for slide mode and capture its
    labeled test slide. Confirm the correct ID and result are stored in the
    same session on the block PC. Investigate any REVIEW before relying on it.
+
+If Wi-Fi addresses change, rerun **LJI Block Check - change setup** on
+the affected PC and reopen the tunnel with the current block PC address.
 
 For later sessions use **LJI Block Check** on the block PC first, open or
 verify the tunnel, then launch **LJI Block Check** on the slide PC. Restart
