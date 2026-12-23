@@ -19,14 +19,22 @@ loop without taking over the process.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import re
 from threading import Thread
 from typing import cast
 from urllib.parse import parse_qs, urlparse
 
 from kiosk.screens import CATALOG, render_index
+from transport.http_guard import (
+    MAX_COMMAND_BYTES,
+    GuardedHandler,
+    GuardedServer,
+    RequestRefused,
+)
 from transport.remote import TransportError
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -70,7 +78,7 @@ def _ui_flags(query: str) -> dict[str, bool]:
     }
 
 
-class _KioskHTTPServer(ThreadingHTTPServer):
+class _KioskHTTPServer(GuardedServer):
     """Carries the relay + static dir to every request handler (typed)."""
 
     def __init__(self, server_address, handler, *, relay, static_dir: Path):
@@ -79,7 +87,23 @@ class _KioskHTTPServer(ThreadingHTTPServer):
         self.static_dir = static_dir
 
 
-class _Handler(BaseHTTPRequestHandler):
+def _page_policy(page: bytes) -> str:
+    """Allow exactly the scripts shipped in this page, so injected text cannot run."""
+    hashes = " ".join(
+        f"'sha256-{base64.b64encode(hashlib.sha256(script).digest()).decode()}'"
+        for script in re.findall(rb"<script[^>]*>(.*?)</script>", page, re.S)
+    )
+    return (
+        f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; "
+        "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+        "frame-ancestors 'none'"
+    )
+
+
+class _Handler(GuardedHandler):
+    serves_browser = True
+    page_paths = ("/", "/index.html", "/snap")
+
     @property
     def kiosk(self) -> _KioskHTTPServer:
         return cast(_KioskHTTPServer, self.server)
@@ -159,13 +183,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- helpers -----------------------------------------------------------
     def _read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        if not length:
-            return {}
+        # HTML forms cannot send JSON, so another site cannot post one here.
+        if self.headers.get_content_type() != "application/json":
+            raise RequestRefused(415, "expected application/json")
         try:
-            return json.loads(self.rfile.read(length) or b"{}")
-        except (ValueError, TypeError):
-            return {}
+            payload = json.loads(self.read_body(MAX_COMMAND_BYTES) or b"{}")
+        except ValueError:
+            payload = None
+        if not isinstance(payload, dict):
+            raise RequestRefused(400, "expected a JSON object")
+        return payload
 
     def _send_json(self, status: int, body: object) -> None:
         self._send_bytes(status, "application/json", json.dumps(body).encode())
@@ -178,14 +205,15 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if path.name == "index.html":
             data = render_index(data)
+        # Browsers hash scripts after turning CRLF into LF.
+        data = data.replace(b"\r\n", b"\n")
+        self.content_policy = _page_policy(data)
         self._send_bytes(200, content_type, data)
 
     def _send_bytes(self, status: int, content_type: str, data: bytes) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        # Kiosk is single-client localhost; never let a stale screen cache.
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 

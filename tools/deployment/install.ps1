@@ -10,7 +10,7 @@ if (!(Test-Path $python)) {
 }
 $source = @()
 if (Test-Path wheels) { $source = @('--no-index','--find-links','wheels') }
-& $python -m pip install @source -r tools/deployment/windows.txt
+& $python -m pip install @source --require-hashes --only-binary :all: -r tools/deployment/windows.txt
 if ($LASTEXITCODE) { throw 'Dependency installation failed.' }
 & $python tools/run_receiver.py --help | Out-Null
 if ($LASTEXITCODE) { throw 'Receiver import failed.' }

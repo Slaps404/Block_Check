@@ -3,8 +3,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
 import json
+import os
 import socket
 import sqlite3
+import subprocess
 import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
@@ -27,12 +29,24 @@ def snapshot(roots):
     return files
 
 
+def make_private(folder):
+    """Only this account, plus Windows administrators and SYSTEM, can open the folder."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        folder.chmod(0o700)
+        return
+    user = subprocess.run(["whoami"], check=True, capture_output=True, text=True).stdout.strip()
+    grants = [f"{who}:(OI)(CI)F" for who in (user, "*S-1-5-18", "*S-1-5-32-544")]
+    subprocess.run(["icacls", str(folder), "/inheritance:r", "/grant:r", *grants],
+                   check=True, capture_output=True)
+
+
 def export(roots, destination):
     files = snapshot(roots)
     if not files:
         raise ValueError("No station files found.")
     manifest = {}
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    make_private(destination.parent)
     with tempfile.TemporaryDirectory(dir=destination.parent) as temp:
         archive = Path(temp) / "export.zip"
         with ZipFile(archive, "w", ZIP_DEFLATED, compresslevel=1) as out:

@@ -9,6 +9,10 @@
   display, and optionally opens an SSH tunnel so the laptop can peek at
   http://127.0.0.1:8080.
 
+  Every service listens on 127.0.0.1 only. The session SSH connection carries
+  the Pi's uploads back to this PC (-R) and the light commands out (-L), so the
+  network only needs TCP 22 from this PC to each Pi.
+
 .PARAMETER Mode
   full = start receiver, parse SESSION, then SSH Pi
   pi   = SSH Pi only (requires --session)
@@ -17,7 +21,7 @@
   .\tools\start_live_session.bat
   .\tools\start_live_session.bat --resume 3 --no-tunnel
   .\tools\start_pi_session.bat --session 3
-  .\tools\start_pi_session.bat --session 3 --receiver-url http://192.168.50.1:8077 --no-chromium
+  .\tools\start_pi_session.bat --session 3 --no-chromium
 #>
 [CmdletBinding()]
 param(
@@ -38,7 +42,7 @@ $SshUser = 'esears'
 $SshHost = '192.168.50.2'
 $PiRepo = '/home/esears/ljiblockcheck'
 $ReceiverRoot = 'outputs\live_session'
-$ReceiverUrl = 'http://192.168.50.1:8077'
+$ReceiverUrl = 'http://127.0.0.1:8077'
 $KioskUrl = 'http://127.0.0.1:8080'
 $LocalTunnelPort = 8080
 $RemoteKioskPort = 8080
@@ -87,7 +91,7 @@ Usage:
 Options:
   --session N              Pi session number (required for pi mode)
   --resume N               Full mode: run_receiver.py --resume N (not --start-session)
-  --receiver-url URL       Receiver URL the PC binds and the Pis call (default: $ReceiverUrl)
+  --receiver-url URL       Receiver URL, 127.0.0.1 only; SSH carries it to the Pis (default: $ReceiverUrl)
   --receiver-root PATH     Receiver --root relative to repo (default: $ReceiverRoot)
   --ssh-user USER          SSH user (default: $SshUser)
   --ssh-host HOST          SSH host (default: $SshHost)
@@ -123,7 +127,7 @@ Options:
   --open-retrieval/--hybrid/--hybrid-shadow are mutually exclusive.
   -h, --help               Show this help
 
-Defaults match ADR 0002 (PC 192.168.50.1 / Pi 192.168.50.2).
+Each Pi's host key must already be trusted: run 'ssh USER@HOST' once and check the fingerprint.
 "@
 }
 
@@ -323,6 +327,13 @@ function Assert-SafeUrl {
     }
 }
 
+function Assert-LoopbackUrl {
+    param([string]$Value, [string]$Name)
+    if ($Value -notmatch '^http://127\.0\.0\.1:[0-9]{1,5}/?\z') {
+        throw "$Name must be http://127.0.0.1:PORT; SSH carries it to the other devices (got $Value)"
+    }
+}
+
 function Assert-SafeCameraProfile {
     param([string]$Value, [string]$Name)
     if ($Value -notmatch '^[A-Za-z0-9._-]+$') {
@@ -332,7 +343,8 @@ function Assert-SafeCameraProfile {
 
 function Assert-SafeSshToken {
     param([string]$Value, [string]$Name)
-    if ($Value -notmatch '^[A-Za-z0-9._:-]+$') {
+    # A leading '-' would be read by ssh as an option.
+    if ($Value -notmatch '^[A-Za-z0-9_][A-Za-z0-9._:-]*\z') {
         throw "$Name contains unsafe characters: $Value"
     }
 }
@@ -358,6 +370,29 @@ function Assert-SafeReceiverRoot {
     if ($Value -match '[;$`|&<>"]') {
         throw "$Name contains characters that are not allowed: $Value"
     }
+}
+
+function Get-SshOptions {
+    # Shared by every SSH call. Unknown or changed host keys are refused.
+    param([switch]$Batch)
+    $options = @(
+        '-o', 'StrictHostKeyChecking=yes',
+        '-o', 'ExitOnForwardFailure=yes',
+        '-o', 'ConnectTimeout=10',
+        '-o', 'ServerAliveInterval=15',
+        '-o', 'ServerAliveCountMax=3',
+        '-o', 'ForwardAgent=no',
+        '-o', 'ForwardX11=no'
+    )
+    if ($Batch) { $options += @('-o', 'BatchMode=yes') }
+    return , $options
+}
+
+function Get-ReceiverForward {
+    # The Pi's own 127.0.0.1:PORT leads back to this PC's 127.0.0.1:PORT.
+    param([string]$Url)
+    $port = ([System.Uri]$Url).Port
+    return , @('-R', "127.0.0.1:${port}:127.0.0.1:${port}")
 }
 
 function ConvertTo-BashSingleQuoted {
@@ -550,7 +585,6 @@ function Start-ReceiverWindow {
 
     $sessionArgs = Get-ReceiverSessionArgs -ResumeSession $ResumeSession `
         -OpenRetrieval $OpenRetrieval -Hybrid $Hybrid -HybridShadow $HybridShadow
-    # Bind where --receiver-url points (e.g. the PC's Wi-Fi IP for two stations).
     $bindUri = [System.Uri]$ReceiverUrl
     $sessionArgs = "--host $($bindUri.Host) --port $($bindUri.Port) $sessionArgs"
 
@@ -584,7 +618,7 @@ function Write-ManualTunnelHint {
         [int]$LocalPort,
         [int]$RemotePort
     )
-    $forward = "${LocalPort}:127.0.0.1:${RemotePort}"
+    $forward = "127.0.0.1:${LocalPort}:127.0.0.1:${RemotePort}"
     Write-Host @"
 Manual tunnel (run in a separate PowerShell window):
   ssh -N -L $forward $Target
@@ -598,7 +632,7 @@ function Start-LaptopTunnel {
         [int]$LocalPort,
         [int]$RemotePort
     )
-    $forward = "${LocalPort}:127.0.0.1:${RemotePort}"
+    $forward = "127.0.0.1:${LocalPort}:127.0.0.1:${RemotePort}"
     $manual = "ssh -N -L $forward $Target"
 
     if (Test-LocalPortInUse -Port $LocalPort) {
@@ -616,12 +650,8 @@ Tunnel was NOT started.
 
     # Visible console + BatchMode: auth/host failures must surface (not hang
     # minimized waiting for a password). ConnectTimeout keeps QA from stalling.
-    $proc = Start-Process -FilePath 'ssh' -ArgumentList @(
-        '-N',
-        '-o', 'BatchMode=yes',
-        '-o', 'ConnectTimeout=10',
-        '-L', $forward,
-        $Target
+    $proc = Start-Process -FilePath 'ssh' -ArgumentList (
+        (Get-SshOptions -Batch) + @('-N', '-L', $forward, $Target)
     ) -PassThru
 
     Start-Sleep -Seconds 2
@@ -715,6 +745,7 @@ function Build-RemotePiCommand {
     # Values are embedded inside a single-quoted bash -lc string; validate first.
     $script = @"
 set -e
+umask 077
 cd $(ConvertTo-BashSingleQuoted $Repo) || {
   echo "Pi repo not found: $Repo" >&2
   exit 1
@@ -763,8 +794,11 @@ if [ "`$START_CHROMIUM" = "1" ]; then
     # A normal Chromium invocation exits after handing its URL to an existing
     # browser process.  Use a kiosk-owned profile and inspect that process,
     # rather than treating the short-lived handoff PID as a browser failure.
-    KIOSK_PROFILE=/tmp/lji-kiosk-chromium-profile
-    KIOSK_LOG=/tmp/lji-kiosk-chromium.log
+    KIOSK_DIR="`$HOME/.cache/lji-kiosk"
+    mkdir -p "`$KIOSK_DIR"
+    chmod 700 "`$KIOSK_DIR"
+    KIOSK_PROFILE="`$KIOSK_DIR/chromium-profile"
+    KIOSK_LOG="`$KIOSK_DIR/chromium.log"
     : > "`$KIOSK_LOG"
     attempt=1
     while [ "`$attempt" -le 3 ]; do
@@ -818,17 +852,15 @@ function Build-LightServiceCommand {
     # Bash for the slide Pi: free the pin from a stale service, then serve the light.
     param(
         [string]$Repo,
-        [string]$BindHost,
         [int]$Port,
         [int]$Pin
     )
-    Assert-SafeSshToken -Value $BindHost -Name 'Light service host'
     $script = @"
 set -e
 cd $(ConvertTo-BashSingleQuoted $Repo)
 STALE=`$(pgrep -f 'tools/run_light_service.py' || true)
 if [ -n "`$STALE" ]; then kill `$STALE 2>/dev/null || true; sleep 1; fi
-exec ./venv/bin/python tools/run_light_service.py --bind $(ConvertTo-BashSingleQuoted $BindHost) --port $([int]$Port) --pin $([int]$Pin)
+exec ./venv/bin/python tools/run_light_service.py --bind 127.0.0.1 --port $([int]$Port) --pin $([int]$Pin)
 "@
     return (ConvertTo-UnixNewlines -Text $script)
 }
@@ -871,14 +903,19 @@ function Wait-LightService {
 }
 
 function Start-LocalSlideStation {
+    # The light service is reached through SSH -L, so it stays on the Pi's 127.0.0.1.
     # Light service on the slide Pi first (RemoteLight fails fast without it), then the PC station.
     param([hashtable]$Launch)
     $target = "$SshUser@$($Launch.Host)"
     $pin = if ($SlideLightPin -ge 0) { $SlideLightPin } else { 17 }
-    $lightCmd = Build-LightServiceCommand -Repo $PiRepo -BindHost $Launch.Host `
-        -Port $LightServicePort -Pin $pin
-    Start-Process -FilePath 'ssh' -ArgumentList @('-t', $target, (Get-SshRunner -Remote $lightCmd)) | Out-Null
-    $lightUrl = "http://$($Launch.Host):$LightServicePort"
+    if (Test-LocalPortInUse -Port $LightServicePort) {
+        throw "Port $LightServicePort is in use on this PC. Close 'LJI Slide light' first, then retry."
+    }
+    $lightCmd = Build-LightServiceCommand -Repo $PiRepo -Port $LightServicePort -Pin $pin
+    $forward = "127.0.0.1:${LightServicePort}:127.0.0.1:${LightServicePort}"
+    $script:stationTunnels += Start-Process -FilePath 'ssh' -PassThru -ArgumentList (
+        (Get-SshOptions) + @('-t', '-L', $forward, $target, (Get-SshRunner -Remote $lightCmd)))
+    $lightUrl = "http://127.0.0.1:$LightServicePort"
     Write-Host "Slide light service: $lightUrl (BCM $pin on $target)"
     Wait-LightService -Url $lightUrl
     $argList = Get-LocalSlideArgs -Url $ReceiverUrl -SessionNumber $Session `
@@ -895,9 +932,11 @@ function Start-LocalSlideStation {
 function Get-SshRunner {
     # base64 keeps nested quotes intact through Windows OpenSSH's re-wrapping.
     param([string]$Remote)
-    $remoteB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Remote))
-    # Single-quoted so PowerShell leaves bash's $$ (PID) alone.
-    $runner = 'echo ' + $remoteB64 + ' | base64 -d > /tmp/lji-live-session.$$.sh && exec bash /tmp/lji-live-session.$$.sh'
+    # The script stays out of bash's stdin, which the pi> prompt reads. mktemp makes
+    # a private file with an unguessable name; the script deletes it as it starts.
+    $selfDeleting = 'rm -f -- "$0"' + "`n" + $Remote
+    $remoteB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($selfDeleting))
+    $runner = 'f=$(mktemp) && echo ' + $remoteB64 + ' | base64 -d >| $f && exec bash $f'
     return "bash -lc " + (ConvertTo-BashSingleQuoted $runner)
 }
 
@@ -958,7 +997,7 @@ try {
     Assert-SafeSshToken -Value $SshUser -Name 'SSH user'
     Assert-SafeSshToken -Value $SshHost -Name 'SSH host'
     Assert-SafeUnixPath -Value $PiRepo -Name 'Pi repo'
-    Assert-SafeUrl -Value $ReceiverUrl -Name 'Receiver URL'
+    Assert-LoopbackUrl -Value $ReceiverUrl -Name 'Receiver URL'
     Assert-SafeUrl -Value $KioskUrl -Name 'Kiosk URL'
     Assert-SafeReceiverRoot -Value $ReceiverRoot -Name 'Receiver root'
     Assert-SafeInt -Value $LocalTunnelPort -Name 'Local tunnel port'
@@ -977,6 +1016,9 @@ try {
     }
     if ($SlideCapture -eq 'pc' -and -not $SlideHost) {
         throw '--slide-capture pc needs --slide-host (the Pi that switches the slide light)'
+    }
+    if ($BlockHost -and $BlockHost -eq $SlideHost -and $SlideCapture -eq 'pi') {
+        throw 'One Pi cannot run both stations. Use --ssh-host with the default --station both.'
     }
 }
 catch {
@@ -1021,7 +1063,7 @@ try {
         $Session = $ready.Session
         # Prefer the URL the receiver actually bound, not only the default knob.
         $ReceiverUrl = $ready.Url
-        Assert-SafeUrl -Value $ReceiverUrl -Name 'Bound receiver URL'
+        Assert-LoopbackUrl -Value $ReceiverUrl -Name 'Bound receiver URL'
         Write-Host "Receiver ready: SESSION $Session at $ReceiverUrl"
         if ($UserReceiverUrl -ne $ReceiverUrl) {
             Write-Host "Note: using bound receiver URL ($ReceiverUrl); ignoring --receiver-url ($UserReceiverUrl) in full mode." -ForegroundColor Yellow
@@ -1048,12 +1090,15 @@ try {
                 $foreground = @{ Target = $target; BashLc = $bashLc }
             }
             else {
-                Start-Process -FilePath 'ssh' -ArgumentList @('-t', $target, $bashLc) | Out-Null
+                Start-Process -FilePath 'ssh' -ArgumentList (
+                    (Get-SshOptions) + (Get-ReceiverForward -Url $ReceiverUrl) + @('-t', $target, $bashLc)
+                ) | Out-Null
             }
         }
         if ($null -ne $foreground) {
             Write-Host "Opening interactive SSH to the first station; the other runs in its own window."
-            & ssh -t $foreground.Target $foreground.BashLc
+            $sshArgs = (Get-SshOptions) + (Get-ReceiverForward -Url $ReceiverUrl)
+            & ssh @sshArgs -t $foreground.Target $foreground.BashLc
             $sshExit = $LASTEXITCODE
         }
         elseif ($null -ne $localStation) {
@@ -1089,7 +1134,7 @@ try {
     }
     else {
         Write-Host "Skipping laptop tunnel (--no-tunnel)."
-        Write-Host "Manual tunnel: ssh -N -L ${LocalTunnelPort}:127.0.0.1:${RemoteKioskPort} $sshTarget"
+        Write-Host "Manual tunnel: ssh -N -L 127.0.0.1:${LocalTunnelPort}:127.0.0.1:${RemoteKioskPort} $sshTarget"
     }
 
     if ($stationLaunches.Count -eq 0) {
@@ -1112,19 +1157,9 @@ try {
     Write-Host "Close the receiver window when done."
     Write-Host ""
 
-    # Encode the remote script as base64 so nested quotes / sshd double-quote
-    # wrapping cannot break bash -lc parsing (Windows OpenSSH re-wraps the
-    # remote command; a multiline single-quoted script with "" inside fails).
-    #
-    # Critical: do NOT pipe the script into bash's stdin. run_pi_session.py
-    # reads the interactive pi> prompt from stdin; a pipe causes immediate EOF,
-    # the session exits, and the laptop tunnel is torn down.
-    $remoteBytes = [System.Text.Encoding]::UTF8.GetBytes($remote)
-    $remoteB64 = [Convert]::ToBase64String($remoteBytes)
-    # Single-quoted so PowerShell leaves bash's $$ (PID) alone.
-    $remoteRunner = 'echo ' + $remoteB64 + ' | base64 -d > /tmp/lji-live-session.$$.sh && exec bash /tmp/lji-live-session.$$.sh'
-    $bashLc = "bash -lc " + (ConvertTo-BashSingleQuoted $remoteRunner)
-    & ssh -t $sshTarget $bashLc
+    $bashLc = Get-SshRunner -Remote $remote
+    $sshArgs = (Get-SshOptions) + (Get-ReceiverForward -Url $ReceiverUrl)
+    & ssh @sshArgs -t $sshTarget $bashLc
     $sshExit = $LASTEXITCODE
     }
 }
@@ -1144,7 +1179,7 @@ if ($failed) {
     exit 1
 }
 if ($sshExit -ne 0) {
-    Write-Host "SSH exited with code $sshExit (auth/host failure or remote command error)." -ForegroundColor Red
+    Write-Host "SSH exited with code $sshExit (login failed, host key not trusted, port $(([System.Uri]$ReceiverUrl).Port) still held on the Pi after a dropped connection (wait a minute or restart the Pi), or the session errored)." -ForegroundColor Red
     exit $sshExit
 }
 

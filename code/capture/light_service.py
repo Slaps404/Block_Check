@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from transport.http_guard import MAX_COMMAND_BYTES, GuardedHandler, GuardedServer
 
 LIGHT_SERVICE_PORT = 8090
 LIGHT_SAFETY_TIMEOUT_S = 30.0
@@ -34,18 +35,21 @@ class LightService:
             self._deadline = self._clock() + self._timeout
             return self.state()
 
+    def _off_locked(self) -> None:
+        self._light.off()
+        self._brightness, self._deadline = 0.0, None
+
     def off(self) -> dict:
         with self._lock:
-            self._light.off()
-            self._brightness, self._deadline = 0.0, None
+            self._off_locked()
             return self.state()
 
     def expire(self) -> bool:
         """Turn the light off if no client refreshed it in time."""
         with self._lock:
             due = self._deadline is not None and self._clock() >= self._deadline
-        if due:
-            self.off()
+            if due:  # still locked, so a refresh cannot land in between
+                self._off_locked()
         return due
 
     def close(self) -> None:
@@ -56,7 +60,7 @@ class LightService:
 
 
 def _handler(service: LightService):
-    class Handler(BaseHTTPRequestHandler):
+    class Handler(GuardedHandler):
         def _reply(self, code: int, body: dict) -> None:
             data = json.dumps(body).encode()
             self.send_response(code)
@@ -72,8 +76,7 @@ def _handler(service: LightService):
                 self._reply(404, {"error": f"unknown path {self.path}"})
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b""
+            raw = self.read_body(MAX_COMMAND_BYTES)
             try:
                 body = json.loads(raw) if raw else {}
                 if self.path == "/on":
@@ -92,9 +95,9 @@ def _handler(service: LightService):
 
 
 def serve_light(service: LightService, host: str, port: int = LIGHT_SERVICE_PORT,
-                *, expiry_interval_s: float = 0.5) -> ThreadingHTTPServer:
+                *, expiry_interval_s: float = 0.5) -> GuardedServer:
     """Start the HTTP server and the auto-off watcher on daemon threads."""
-    httpd = ThreadingHTTPServer((host, port), _handler(service))
+    httpd = GuardedServer((host, port), _handler(service))
     threading.Thread(target=httpd.serve_forever, name="light-service", daemon=True).start()
     stop = threading.Event()
 

@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 from threading import Lock
 from time import perf_counter_ns
@@ -52,6 +53,7 @@ from verify.slide_image_overlay import build_slide_image_overlay
 from slide.qr import SlideQRResult
 import transport.wire as store_wire
 from session.atomic_io import (
+    path_inside,
     atomic_bytes as _atomic_bytes,
     atomic_json as _atomic_json,
     sha256 as _sha256,
@@ -74,11 +76,7 @@ from session.workflow_types import (
 )
 from retrieval.work_order_evaluator import WorkOrderVerdict, evaluate_work_order, flagged_pairs
 from session.matching_corpus import (
-    ScoredPair,
-    TruePairRef,
-    expand_same_work_order_candidates,
     make_pair_id,
-    promote_near_misses,
 )
 
 
@@ -1682,6 +1680,9 @@ class ProcessingStore:
         recapture: bool = False,
         profile: bool = False,
     ) -> UploadReceipt:
+        # The ID names files in the session folder, so it must be a plain name.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", capture_id):
+            raise ValueError("capture ID must be letters, digits, '_' or '-'")
         if hashlib.sha256(body).hexdigest() != checksum:
             raise ValueError("checksum verification failed")
         session = self._session_identity(session_number)
@@ -5229,165 +5230,6 @@ class ProcessingStore:
                 ),
             )
 
-    def upsert_matching_pair(
-        self,
-        *,
-        session_number: int,
-        work_order: str,
-        block_id: str,
-        slide_capture_id: str,
-        pair_source: str,
-        is_match: int | None,
-    ) -> str:
-        pair_id = make_pair_id(session_number, block_id, slide_capture_id)
-        with self._connect() as db:
-            db.execute(
-                """
-                INSERT INTO matching_pairs(
-                    pair_id, session_number, work_order, block_id, slide_capture_id,
-                    pair_source, is_match
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(pair_id) DO UPDATE SET
-                    work_order=excluded.work_order,
-                    pair_source=CASE
-                        WHEN matching_pairs.pair_source = 'near_miss'
-                             AND excluded.pair_source = 'candidate'
-                        THEN matching_pairs.pair_source
-                        WHEN matching_pairs.pair_source = 'true_pair'
-                        THEN matching_pairs.pair_source
-                        ELSE excluded.pair_source
-                    END,
-                    is_match=COALESCE(excluded.is_match, matching_pairs.is_match)
-                """,
-                (
-                    pair_id, session_number, work_order, block_id, slide_capture_id,
-                    pair_source, is_match,
-                ),
-            )
-        return pair_id
-
-    def sync_matching_pairs_for_work_order(
-        self, session_number: int, work_order: str,
-    ) -> int:
-        with self._connect() as db:
-            rows = db.execute(
-                """
-                SELECT sc.capture_id, sc.block_id, sc.work_order
-                  FROM slide_captures AS sc
-                  JOIN sets AS s
-                    ON s.session_number = sc.session_number
-                   AND s.block_id = sc.block_id
-                 WHERE sc.session_number = ?
-                   AND sc.work_order = ?
-                   AND sc.success = 1
-                   AND sc.block_id IS NOT NULL
-                   AND s.mask_path IS NOT NULL
-                 ORDER BY sc.captured_at, sc.capture_id
-                """,
-                (session_number, work_order),
-            ).fetchall()
-        true_pairs = [
-            TruePairRef(session_number, str(row["work_order"]), str(row["block_id"]),
-                        str(row["capture_id"]))
-            for row in rows
-        ]
-        count = 0
-        for pair in true_pairs:
-            self.upsert_matching_pair(
-                session_number=pair.session_number,
-                work_order=pair.work_order,
-                block_id=pair.block_id,
-                slide_capture_id=pair.slide_capture_id,
-                pair_source="true_pair",
-                is_match=1,
-            )
-            count += 1
-        for candidate in expand_same_work_order_candidates(true_pairs):
-            self.upsert_matching_pair(
-                session_number=candidate.session_number,
-                work_order=candidate.work_order,
-                block_id=candidate.block_id,
-                slide_capture_id=candidate.slide_capture_id,
-                pair_source="candidate",
-                is_match=0,
-            )
-            count += 1
-        return count
-
-    def list_matching_pairs(
-        self,
-        session_number: int | None = None,
-        *,
-        unscored_only: bool = False,
-    ) -> tuple[dict[str, object], ...]:
-        clauses: list[str] = []
-        params: list[object] = []
-        if session_number is not None:
-            clauses.append("session_number=?")
-            params.append(session_number)
-        if unscored_only:
-            clauses.append("classical_score IS NULL")
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        with self._connect() as db:
-            rows = db.execute(
-                f"SELECT * FROM matching_pairs {where} ORDER BY pair_id",
-                params,
-            ).fetchall()
-        return tuple(dict(row) for row in rows)
-
-    def write_matching_pair_score(
-        self,
-        pair_id: str,
-        *,
-        classical_score: float,
-        rank_for_block: int | None,
-        metric: str,
-        scored_at: str,
-    ) -> None:
-        with self._connect() as db:
-            db.execute(
-                """
-                UPDATE matching_pairs
-                   SET classical_score=?, rank_for_block=?, metric=?, scored_at=?
-                 WHERE pair_id=?
-                """,
-                (classical_score, rank_for_block, metric, scored_at, pair_id),
-            )
-
-    def promote_matching_near_misses(
-        self, session_number: int, work_order: str, *, margin: float,
-    ) -> int:
-        with self._connect() as db:
-            rows = db.execute(
-                """
-                SELECT pair_id, block_id, is_match, classical_score
-                  FROM matching_pairs
-                 WHERE session_number=? AND work_order=?
-                   AND classical_score IS NOT NULL
-                """,
-                (session_number, work_order),
-            ).fetchall()
-            scored = [
-                ScoredPair(
-                    r["pair_id"],
-                    r["block_id"],
-                    bool(r["is_match"]),
-                    float(r["classical_score"]),
-                )
-                for r in rows
-            ]
-            promoted = promote_near_misses(scored, margin=margin)
-            for pair_id in promoted:
-                db.execute(
-                    """
-                    UPDATE matching_pairs
-                       SET pair_source='near_miss'
-                     WHERE pair_id=? AND pair_source != 'true_pair'
-                    """,
-                    (pair_id,),
-                )
-        return len(promoted)
-
     def _session_identity(self, number: int) -> SessionIdentity:
         with self._connect() as db:
             row = db.execute(
@@ -5409,18 +5251,11 @@ class ProcessingStore:
 
         The processing computer owns these artifacts.  In deployed sessions the
         Pi may ask for a Windows path from a results row, so path validation
-        happens here, on the machine that owns the file.  Resolving both paths
-        before the containment check rejects ``..`` traversal and any artifact
-        from another session.
+        happens here, on the machine that owns the file.
         """
         session = self._session_identity(session_number)
-        artifacts = (session.directory / "claim_artifacts").resolve()
-        requested = Path(artifact_path).resolve()
-        try:
-            requested.relative_to(artifacts)
-        except ValueError:
-            return None
-        if requested.suffix.lower() not in {".jpg", ".jpeg"}:
+        requested = path_inside(session.directory / "claim_artifacts", artifact_path)
+        if requested is None or requested.suffix.lower() not in {".jpg", ".jpeg"}:
             return None
         try:
             return requested.read_bytes()

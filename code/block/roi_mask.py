@@ -192,8 +192,3 @@ def keep_components_in_window(
     out = np.zeros_like(mask)
     out[keep] = mask[keep]
     return out
-
-
-def window_masked(gray: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """Zero mask outside cassette window; passthrough if window not found."""
-    return clip_to_window(mask, find_cassette_window(gray))

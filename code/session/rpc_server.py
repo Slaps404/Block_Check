@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
 from datetime import datetime
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sqlite3
@@ -14,6 +13,12 @@ from uuid import uuid4
 
 from slide.qr import SlideQRResult
 import transport.wire as store_wire
+from transport.http_guard import (
+    MAX_DATA_BYTES,
+    MAX_IMAGE_BYTES,
+    GuardedHandler,
+    GuardedServer,
+)
 from transport.rpc_table import (
     RPC_ARITY as _RPC_ARITY,
     RPC_METHODS as _RPC_METHODS,
@@ -46,12 +51,11 @@ def _serialize_rpc_result(result: object) -> str:
 
 
 def _dispatch_rpc(
-    store: "ProcessingStore", session_number: int, handler: BaseHTTPRequestHandler
+    store: "ProcessingStore", session_number: int, handler: GuardedHandler
 ) -> bytes:
     """Reject bad commands with 400. Infrastructure failures get a retryable 500."""
     try:
-        size = int(handler.headers.get("Content-Length", "0"))
-        raw = handler.rfile.read(size)
+        raw = handler.read_body(MAX_DATA_BYTES)
         envelope = json.loads(raw)
         method = envelope["method"]
         if not isinstance(method, str):
@@ -92,14 +96,13 @@ def _dispatch_rpc(
         return json.dumps({"error": str(exc)}).encode("utf-8")
 
 
-def _receive_framed_upload(handler: BaseHTTPRequestHandler, noun: str):
+def _receive_framed_upload(handler: GuardedHandler, noun: str):
     """Parse one 8-byte-length-prefixed metadata frame plus trailing image bytes.
 
     `noun` only shapes the error text, so a truncated `/slides` body and a
     truncated `/recapture-slide` body still report distinguishable errors.
     """
-    size = int(handler.headers.get("Content-Length", "0"))
-    framed = handler.rfile.read(size)
+    framed = handler.read_body(MAX_IMAGE_BYTES)
     if len(framed) < 9:
         raise ValueError(f"{noun} body is truncated")
     metadata_size = int.from_bytes(framed[:8], "big")
@@ -112,7 +115,7 @@ def _receive_framed_upload(handler: BaseHTTPRequestHandler, noun: str):
 def _dispatch_framed_upload(
     store: "ProcessingStore",
     session_number: int,
-    handler: BaseHTTPRequestHandler,
+    handler: GuardedHandler,
     noun: str,
     call,
 ) -> bytes:
@@ -148,7 +151,7 @@ def _dispatch_framed_upload(
 
 
 def _dispatch_slide_upload(
-    store: "ProcessingStore", session_number: int, handler: BaseHTTPRequestHandler
+    store: "ProcessingStore", session_number: int, handler: GuardedHandler
 ) -> bytes:
     """Receive framed metadata + PNG bytes without trusting a Pi-local path."""
 
@@ -182,7 +185,7 @@ def _dispatch_slide_upload(
 
 
 def _dispatch_slide_recapture(
-    store: "ProcessingStore", session_number: int, handler: BaseHTTPRequestHandler
+    store: "ProcessingStore", session_number: int, handler: GuardedHandler
 ) -> bytes:
     """#256: receive one recapture's framed metadata + PNG bytes.
 
@@ -228,7 +231,7 @@ class LoopbackCaptureReceiver:
         self.open_debug_snaps = open_debug_snaps
         outer = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(GuardedHandler):
             def do_GET(self) -> None:  # noqa: N802 - stdlib interface
                 try:
                     parsed = urlsplit(self.path)
@@ -273,22 +276,21 @@ class LoopbackCaptureReceiver:
                 try:
                     parts = self.path.strip("/").split("/")
                     if parts == ["debug", "snap"]:
-                        size = int(self.headers.get("Content-Length", "0"))
-                        if size <= 0:
+                        image = self.read_body(MAX_IMAGE_BYTES)
+                        if not image:
                             raise ValueError("debug snap body is empty")
+                        # A request may decline the preview, never force it.
                         open_image = outer.open_debug_snaps
                         open_header = self.headers.get("X-Debug-Snap-Open")
                         if open_header is not None:
-                            if open_header.lower() == "true":
-                                open_image = True
-                            elif open_header.lower() == "false":
+                            if open_header.lower() == "false":
                                 open_image = False
-                            else:
+                            elif open_header.lower() != "true":
                                 raise ValueError(
                                     "X-Debug-Snap-Open must be true or false"
                                 )
                         saved = save_debug_snap(
-                            self.rfile.read(size),
+                            image,
                             dest_dir=outer.debug_snap_dir,
                             open_image=open_image,
                             label=self.headers.get("X-Debug-Snap-Label"),
@@ -300,13 +302,12 @@ class LoopbackCaptureReceiver:
                     elif len(parts) != 3 or parts[0] != "sessions":
                         raise ValueError("unknown receiver path")
                     elif parts[2] == "captures":
-                        size = int(self.headers.get("Content-Length", "0"))
                         receipt = outer.store.receive_capture(
                             int(parts[1]),
                             capture_id=self.headers["X-Capture-Id"],
                             block_id=self.headers["X-Block-Id"],
                             checksum=self.headers["X-Checksum-Sha256"],
-                            body=self.rfile.read(size),
+                            body=self.read_body(MAX_IMAGE_BYTES),
                             recapture=self.headers.get("X-Block-Recapture") == "true",
                             profile=self.headers.get("X-Profile") == "true",
                         )
@@ -325,8 +326,7 @@ class LoopbackCaptureReceiver:
                             outer.store, int(parts[1]), self
                         )
                     elif parts[2] == "profile-curve":
-                        size = int(self.headers.get("Content-Length", "0"))
-                        body = self.rfile.read(size)
+                        body = self.read_body(MAX_DATA_BYTES)
                         identity = outer.store._session_identity(int(parts[1]))
                         destination = identity.directory / "motion_curve.csv"
                         _atomic_bytes(destination, body)
@@ -335,8 +335,7 @@ class LoopbackCaptureReceiver:
                         ).encode("utf-8")
                         self.send_response(200)
                     elif parts[2] == "profile-config":
-                        size = int(self.headers.get("Content-Length", "0"))
-                        body = self.rfile.read(size)
+                        body = self.read_body(MAX_DATA_BYTES)
                         identity = outer.store._session_identity(int(parts[1]))
                         destination = identity.directory / "profile_config.json"
                         _atomic_bytes(destination, body)
@@ -357,7 +356,7 @@ class LoopbackCaptureReceiver:
             def log_message(self, format: str, *args: object) -> None:
                 return
 
-        self._server = ThreadingHTTPServer((host, port), Handler)
+        self._server = GuardedServer((host, port), Handler)
         self._thread: Thread | None = None
 
     @property

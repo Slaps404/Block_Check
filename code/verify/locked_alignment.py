@@ -34,25 +34,6 @@ class LockedAlignment:
     aligned_slide_mask: np.ndarray
 
 
-def render_alignment_overlay(
-    alignment: LockedAlignment, caption: str
-) -> np.ndarray:
-    """Draw block in green and aligned slide in magenta with a caption bar."""
-    canvas = np.full((ALIGN_SIZE, ALIGN_SIZE, 3), 24, dtype=np.uint8)
-    block_layer = np.zeros_like(canvas)
-    block_layer[alignment.block_mask > 0] = (40, 210, 40)
-    slide_layer = np.zeros_like(canvas)
-    slide_layer[alignment.aligned_slide_mask > 0] = (210, 40, 210)
-    cv2.addWeighted(block_layer, 0.65, canvas, 1.0, 0, canvas)
-    cv2.addWeighted(slide_layer, 0.65, canvas, 1.0, 0, canvas)
-    bar = np.full((34, ALIGN_SIZE, 3), 24, dtype=np.uint8)
-    cv2.putText(
-        bar, caption, (6, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.42,
-        (230, 230, 230), 1, cv2.LINE_AA,
-    )
-    return np.vstack((bar, canvas))
-
-
 def _binary(mask: np.ndarray) -> np.ndarray:
     if mask.ndim != 2:
         raise ValueError("alignment masks must be two-dimensional")
@@ -110,42 +91,6 @@ def transform_mask(mask: np.ndarray, angle: float, flip: bool) -> np.ndarray:
     return (cv2.warpAffine(
         source, matrix, (width, height), flags=cv2.INTER_NEAREST
     ) > 0).astype(np.uint8)
-
-
-def pose_matrix(angle: float, flip: bool, width: int, height: int) -> np.ndarray:
-    """Return :func:`transform_mask`'s flip-then-rotate pose as a 2x3 map."""
-    rotation = cv2.getRotationMatrix2D(
-        ((width - 1) / 2.0, (height - 1) / 2.0), angle, 1.0
-    )
-    if not flip:
-        return rotation
-    mirror = np.array([[-1.0, 0.0, width - 1.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    return rotation @ mirror
-
-
-def slide_to_block_matrix(
-    block_mask: np.ndarray, slide_mask: np.ndarray, alignment: LockedAlignment
-) -> np.ndarray:
-    """Return the 2x3 map from slide pixels to block pixels at the locked pose.
-
-    Composes slide normalization, the locked flip/rotation, and the inverse of
-    block normalization, so full-resolution geometry follows the scored pose.
-    """
-    block_norm = normalization_matrix(block_mask)
-    slide_norm = normalization_matrix(slide_mask)
-    if block_norm is None or slide_norm is None:
-        raise ValueError("both masks need foreground to map between frames")
-    pose = pose_matrix(alignment.best_angle, alignment.best_flip, ALIGN_SIZE, ALIGN_SIZE)
-    combined = (
-        np.linalg.inv(_homogeneous(block_norm))
-        @ _homogeneous(pose)
-        @ _homogeneous(slide_norm)
-    )
-    return combined[:2]
-
-
-def _homogeneous(matrix: np.ndarray) -> np.ndarray:
-    return np.vstack((matrix, (0.0, 0.0, 1.0)))
 
 
 def _iou(left: np.ndarray, right: np.ndarray) -> float:

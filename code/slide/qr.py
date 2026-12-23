@@ -23,7 +23,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass
-from typing import Iterable, Optional, Protocol
+from typing import Optional, Protocol
 
 import cv2
 import numpy as np
@@ -333,24 +333,6 @@ def select_slide_identity(
         False, reason, None, None, None, None, None, None, None, None,
         None, None, None, tuple(attempts),
     )
-
-
-def _variant_images(
-    gray: np.ndarray, prefix: str = ""
-) -> Iterable[tuple[str, np.ndarray]]:
-    yield f"{prefix}raw", gray
-    try:
-        _, otsu = cv2.threshold(
-            gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-        )
-        yield f"{prefix}otsu", otsu
-    except Exception:
-        pass
-    try:
-        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
-        yield f"{prefix}clahe", clahe.apply(gray)
-    except Exception:
-        pass
 
 
 def _clahe(gray: np.ndarray) -> np.ndarray:

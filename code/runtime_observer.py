@@ -28,11 +28,6 @@ class RuntimeObserver(Protocol):
         """Record one non-authoritative stage duration."""
 
 
-class NullRuntimeObserver:
-    def record(self, stage: str, elapsed_ns: int, item_id: str) -> None:
-        return None
-
-
 @contextmanager
 def observed(
     observer: RuntimeObserver | None,

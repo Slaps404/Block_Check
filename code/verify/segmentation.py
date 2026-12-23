@@ -6,8 +6,6 @@ role="slide" → H&E; role="block" → brown/yellow.
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 import cv2
 import numpy as np
 
@@ -22,10 +20,6 @@ from constants import (
     BLOCK_BROWN_HUE_MAX,
     BLOCK_BROWN_HUE_MIN,
     BLOCK_BROWN_VAL_MAX,
-    BLOCK_RTREES_MODEL_PATH,
-    BLOCK_RTREES_SIDECAR_PATH,
-    BLOCK_SEGMENTER,
-    BLOCK_QUPATH_MODEL_PATH,
     BLOCK_DARK_TISSUE_VAL_MAX,
     BLOCK_DARK_YELLOW_HUE_MAX,
     BLOCK_DARK_YELLOW_HUE_MIN,
@@ -65,11 +59,6 @@ from constants import (
     SLIDE_TEXTURE_WINDOW,
     SLIDE_VAL_MAX,
 )
-from verify.qupath_rtrees import (
-    RtreesSegmenter,
-    load_qupath_rtrees_segmenter,
-    load_rtrees_segmenter,
-)
 from verify.scale import scale_area_min, scale_odd_length, scale_reach
 
 
@@ -97,18 +86,6 @@ def segment_tissue(
             bgr_image, slide_close_ksize=slide_close_ksize, pixel_scale=pixel_scale
         )
     if role == "block":
-        if BLOCK_SEGMENTER == "qupath":
-            return _postprocess_block_classifier_mask(
-                _load_block_qupath(BLOCK_QUPATH_MODEL_PATH).predict(bgr_image),
-                area_reference=block_area_reference,
-                pixel_scale=pixel_scale,
-            )
-        if BLOCK_SEGMENTER == "rtrees":
-            return _load_block_rtrees(
-                BLOCK_RTREES_MODEL_PATH, BLOCK_RTREES_SIDECAR_PATH
-            ).predict(bgr_image)
-        if BLOCK_SEGMENTER != "classical":
-            raise ValueError(f"unknown block segmenter: {BLOCK_SEGMENTER!r}")
         return _brown_hsv_block_mask(
             bgr_image,
             window=block_window,
@@ -120,23 +97,9 @@ def segment_tissue(
 
 def active_segmentation_backend(role: str) -> str:
     """Return the configured backend name recorded with prepared specimens."""
-    if role == "block":
-        return BLOCK_SEGMENTER
-    if role == "slide":
+    if role in ("block", "slide"):
         return "classical"
     raise ValueError(f"unknown role for segmentation: {role!r}")
-
-
-@lru_cache(maxsize=1)
-def _load_block_rtrees(model_path: object, sidecar_path: object) -> RtreesSegmenter:
-    """Load the fixed block artifact once per process."""
-    return load_rtrees_segmenter(str(model_path), str(sidecar_path))
-
-
-@lru_cache(maxsize=1)
-def _load_block_qupath(model_path: object) -> RtreesSegmenter:
-    """Load the fixed native QuPath artifact once per process."""
-    return load_qupath_rtrees_segmenter(str(model_path))
 
 
 def _stain_score_masked_otsu(
@@ -558,29 +521,6 @@ def _remove_green_iridescence(
     return out
 
 
-def clean_tissue_components(
-    mask: np.ndarray, role: str, *, pixel_scale: float = 1.0
-) -> np.ndarray:
-    """Apply role-aware connected-component cleanup without morphology."""
-    h_img, w_img = mask.shape
-    if role == "slide":
-        min_area = max(MIN_SLIDE_COMPONENT_AREA, int(h_img * w_img * MIN_AREA_FRACTION))
-        return _component_filter(
-            mask,
-            min_area=min_area,
-            role=role,
-        )
-    if role == "block":
-        min_area = max(
-            scale_area_min(MIN_BLOCK_COMPONENT_AREA, pixel_scale),
-            int(h_img * w_img * MIN_AREA_FRACTION),
-        )
-        return _component_filter(
-            mask, min_area=min_area, role=role, pixel_scale=pixel_scale
-        )
-    raise ValueError(f"unknown role for component cleanup: {role!r}")
-
-
 def _fill_holes(mask: np.ndarray) -> np.ndarray:
     """Fill interior holes by redrawing external contours solid."""
     cnts, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
@@ -616,25 +556,4 @@ def _postprocess(
         max_area=max_area,
         pixel_scale=pixel_scale,
     )
-    return _fill_holes(mask)
-
-
-def _postprocess_block_classifier_mask(
-    mask: np.ndarray,
-    *,
-    area_reference: int | None = None,
-    pixel_scale: float = 1.0,
-) -> np.ndarray:
-    """Morphologically clean a classifier mask without classical shape gates."""
-    del area_reference
-    open_length = scale_odd_length(3, pixel_scale)
-    close_length = scale_odd_length(5, pixel_scale)
-    open_kernel = cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE, (open_length, open_length)
-    )
-    close_kernel = cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE, (close_length, close_length)
-    )
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, open_kernel, iterations=1)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, close_kernel, iterations=1)
     return _fill_holes(mask)

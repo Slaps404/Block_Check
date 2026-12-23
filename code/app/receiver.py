@@ -1,18 +1,12 @@
-"""Run the processing-computer capture receiver on the dedicated Ethernet link.
+"""Run the processing-computer capture receiver.
 
-The receiver (``LoopbackCaptureReceiver``) defaults to loopback for tests. In a
-live session it must bind to the processing computer's dedicated static address
-so the Pi at 192.168.50.2 can reach it, and *only* that interface (issue #101
-AC#1). Binding to a concrete host IP is what enforces "only": the socket then
-listens on that address alone, not on Wi-Fi or any other interface.
+It listens on loopback only and has no login of its own. A Pi reaches it
+through the SSH connection that ``tools/start_live_session.ps1`` opens, so SSH
+supplies the encryption and the login (ADR 0002, 2026-12 amendment).
 
 Usage (processing computer, PowerShell):
     .\\venv\\Scripts\\python.exe tools\\run_receiver.py --root outputs\\live_session ^
         --start-session
-
-    # laptop-only shakeout, no Pi wired yet:
-    .\\venv\\Scripts\\python.exe tools\\run_receiver.py --root outputs\\live_session ^
-        --host 127.0.0.1 --start-session
 
     # restart after a crash/kill, same session identity:
     .\\venv\\Scripts\\python.exe tools\\run_receiver.py --root outputs\\live_session --resume 1
@@ -35,6 +29,7 @@ from session.session_mode import (  # noqa: E402
     resolve_session_mode,
 )
 from session.workflow import LoopbackCaptureReceiver, ProcessingStore  # noqa: E402
+from transport.http_guard import is_loopback  # noqa: E402
 
 
 def main() -> int:
@@ -46,8 +41,8 @@ def main() -> int:
     )
     parser.add_argument(
         "--host",
-        default="192.168.50.1",
-        help="Interface to bind. Default is the dedicated Ethernet address.",
+        default="127.0.0.1",
+        help="Loopback only; Pis connect through SSH. Default: %(default)s",
     )
     parser.add_argument(
         "--port", type=int, default=8077, help="TCP port for the capture receiver."
@@ -95,10 +90,10 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    if args.host in ("0.0.0.0", ""):
+    if not is_loopback(args.host):
         print(
-            "REFUSING to bind all interfaces: this exposes specimen captures beyond "
-            "the isolated link. Pass the dedicated Ethernet IP explicitly.",
+            "REFUSING a network address: this exposes specimen captures without a "
+            "login. Use 127.0.0.1; the launcher carries Pi traffic over SSH.",
             file=sys.stderr,
         )
         return 2
