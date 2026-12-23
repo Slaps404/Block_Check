@@ -1,6 +1,7 @@
 """Keep libcamera's process-wide state replaceable without restarting a session."""
 from __future__ import annotations
 
+import functools
 import multiprocessing
 from threading import RLock
 
@@ -8,10 +9,15 @@ from camera_calibration import CameraCalibrationError
 from constants import CAMERA_WORKER_TIMEOUT_S, CAMERA_WORKER_CLOSE_TIMEOUT_S
 
 
-def _open_camera():
+def _open_camera(camera_num: int | None = None):
     from picamera2_adapter import Picamera2Adapter
 
-    return Picamera2Adapter()
+    return Picamera2Adapter() if camera_num is None else Picamera2Adapter(camera_num)
+
+
+def pi_camera_factory(camera_num: int):
+    """Picklable factory that opens Pi camera ``camera_num`` in the worker."""
+    return functools.partial(_open_camera, camera_num)
 
 
 def _camera_worker(connection, factory, state):

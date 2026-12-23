@@ -1,25 +1,7 @@
-# RTrees segmentation needs OpenCV's ml module, which ships in the contrib build.
-opencv-contrib-python>=4.8
 numpy>=1.24
-# Pre-mortem §4 ¶2: hard-pin scipy>=1.12 even though EMD was dropped in
-# the v2 constellation design — defense against future drift if EMD is
-# reconsidered. phase3_constellation.py enforces this at import time.
+opencv-python>=4.8,<5
 scipy>=1.12
 scikit-image>=0.19
-pandas>=2.0
+zxing-cpp==3.0.0
+gpiozero>=2.0; platform_system=="Linux"
 matplotlib>=3.7
-# Phase 3.5 — slide QR/DataMatrix decoding. zxing-cpp is the primary
-# decoder and cv2 (already required above) is the fallback.
-zxing-cpp>=2.2
-# Test runner.
-pytest>=7.4
-pytest-mock>=3.10
-pytest-xdist>=3.6
-# Pi runtime only: the import is delayed and tests inject a fake output.
-gpiozero>=2.0
-# Linter, run with `python -m flake8 code/`.
-flake8>=7.0
-# Optional — used by QR tests to generate synthetic QR fixtures.
-qrcode>=7.4
-shapely>=2.0
-mcp>=2.0

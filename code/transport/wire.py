@@ -1,38 +1,10 @@
-"""Generic dataclass<->JSON wire codec shared by the server (#114) and the Pi proxy (#115).
-
-This module is a pure stdlib leaf: it imports ONLY ``dataclasses``, ``datetime``,
-``pathlib``, ``typing``, ``json``, and ``types``. It MUST NOT import
-``session.workflow``, ``slide.qr``, ``session.pipeline``, ``cv2``, or ``numpy``.
-Those pull the heavy CV stack, and ``session`` modules import this one, so
-importing them back would create an import cycle. The codec is therefore fully generic: ``encode``
-walks ``dataclasses.fields()`` without naming any concrete class, and
-``decode`` receives its target class as an argument.
-
-Self-describing envelope: callers that own a wire dataclass call
-``register(cls)`` once at import time to populate the module-global
-``WIRE_TYPES`` registry. ``dumps``/``loads`` use that registry to round-trip
-without either side needing to import the other's dataclass module.
-
-POLICY (both sides must honor this):
-
-1. No enums. ``verdict`` ('PASS'/'REVIEW'), ``phase``, ``slide_recovery_state``,
-   ``upload_state`` are all bare strings on both sides. Do not coerce them into
-   an enum type; the codec passes strings through unchanged.
-2. Datetime canonical form is timezone-aware UTC ISO-8601. A naive
-   ``datetime`` is a hard error on encode (``ValueError``), never silently
-   assumed to be UTC.
-3. ``Path`` is an opaque handle (often meaningful only on the Pi side, not the
-   server). It is encoded as a plain string and never resolved.
-4. Tuples always decode back to tuples, never lists — frozen dataclasses rely
-   on ``==`` and a list in place of a tuple field would break equality.
-5. Version skew fails loud: an unknown wire type name in ``loads`` raises
-   ``ValueError`` rather than silently returning something wrong.
-"""
+"""JSON wire format for registered dataclasses, UTC timestamps and opaque paths."""
 from __future__ import annotations
 
 import dataclasses
 import json
 import types
+from functools import cache
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
@@ -112,21 +84,19 @@ def _decode_field(hint: Any, raw: Any) -> Any:
     return raw
 
 
-def decode(cls: type, data: dict) -> Any:
-    """Build an instance of ``cls`` from JSON-native ``data``.
-
-    Driven by ``typing.get_type_hints(cls)`` so PEP563 string annotations
-    (every source module uses ``from __future__ import annotations``) resolve
-    to real types. Keys absent from ``data`` are omitted from the kwargs so
-    dataclass defaults apply — this is what makes decode forward-compatible
-    with a server that later adds an optional field.
-    """
+@cache
+def _wire_fields(cls: type):
+    # Resolve postponed annotations once per class, including nested event rows.
     hints = get_type_hints(cls)
-    kwargs = {}
-    for field in dataclasses.fields(cls):
-        if field.name not in data:
-            continue
-        kwargs[field.name] = _decode_field(hints[field.name], data[field.name])
+    return tuple((field.name, hints[field.name]) for field in dataclasses.fields(cls))
+
+
+def decode(cls: type, data: dict) -> Any:
+    """Ignore unknown fields and let omitted fields use dataclass defaults."""
+    kwargs = {
+        name: _decode_field(hint, data[name])
+        for name, hint in _wire_fields(cls) if name in data
+    }
     return cls(**kwargs)
 
 
@@ -149,6 +119,8 @@ def loads_as(cls: type, text: str) -> Any:
     """Deserialize into a known ``cls``, accepting either an envelope or bare data."""
     parsed = json.loads(text)
     if isinstance(parsed, dict) and "type" in parsed and "data" in parsed:
+        if parsed["type"] != cls.__name__:
+            raise ValueError(f"expected {cls.__name__} response")
         data = parsed["data"]
     else:
         data = parsed
@@ -173,13 +145,3 @@ def loads_list(cls: type | None, text: str) -> tuple:
     if cls is None:
         return tuple(data)
     return tuple(decode(cls, item) for item in data)
-
-
-def passthrough_dict(d: dict) -> dict:
-    """Identity round-trip for an untyped, already-JSON-safe dict store return."""
-    return json.loads(json.dumps(d))
-
-
-def passthrough_dict_tuple(items: Any) -> tuple:
-    """Identity round-trip for an untyped tuple-of-dicts store return."""
-    return tuple(json.loads(json.dumps(list(items))))

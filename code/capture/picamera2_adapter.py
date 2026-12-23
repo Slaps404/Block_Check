@@ -35,12 +35,27 @@ BASELINE_FRAMES = 10
 CONTROL_RELATIVE_TOLERANCE = 0.02
 
 
+def resolve_pi_camera_num(port: int, infos) -> int:
+    """libcamera index of the Nth Pi (non-USB) camera; port 0 = first CSI camera."""
+    pi_cameras = [
+        index for index, info in enumerate(infos) if "/usb" not in str(info.get("Id", ""))
+    ]
+    if port >= len(pi_cameras):
+        raise OSError(f"Pi camera {port} not found ({len(pi_cameras)} Pi camera(s) connected)")
+    return pi_cameras[port]
+
+
 class Picamera2Adapter:
-    def __init__(self):
+    def __init__(self, camera_num: int | None = None):
         from libcamera import controls
         from picamera2 import Picamera2  # Pi-only dependency
 
-        self._camera = Picamera2()
+        # None keeps Picamera2's own default camera (unchanged single-camera rigs).
+        self._camera_args = (
+            () if camera_num is None
+            else (resolve_pi_camera_num(camera_num, Picamera2.global_camera_info()),)
+        )
+        self._camera = Picamera2(*self._camera_args)
         self._preview_config = None
         # rpicam's `--denoise cdn_off`: retain spatial denoise while disabling
         # colour and temporal denoise.  HighQuality would re-enable Pi 5 TDN.
@@ -132,7 +147,7 @@ class Picamera2Adapter:
                 except Exception:
                     pass
             self._started = False
-            self._camera = Picamera2()
+            self._camera = Picamera2(*self.__dict__.get("_camera_args", ()))
             self._camera.configure(self._preview_config)
             self._camera.start()
             self._started = True

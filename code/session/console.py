@@ -329,7 +329,8 @@ COMMAND_HELP: dict[str, str] = {
     "motion": "Sample motion for a few seconds and report min/mean/max",
     "focus": "Live center sharpness under the LED for N seconds (default 30)",
     "white_balance": (
-        "Find ColourGains that make a white cassette at x y (0-1, default centre) neutral"
+        "Find ColourGains that make a white block neutral "
+        "(anywhere in frame, or at x y 0-1)"
     ),
     "start_work_order": "Open a work order: everything captured next belongs to it",
     "finish_work_order": "Close the open work order and score it in the background",

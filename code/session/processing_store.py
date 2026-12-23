@@ -20,6 +20,7 @@ import numpy as np
 
 from capture_runtime import CAPTURE_STAGE_TIMING_KEYS, SETTLING_STAGE_KEYS
 from contact_sheet import ContactSheetRenderer, write_contact_sheet
+from session import schema
 from session.slide_processing import evaluate_claimed_slide, prepare_slide_image
 from session.pipeline import ClaimDecision, VERDICT_PASS, VERDICT_REVIEW, decide_claim
 from session.preparation import (
@@ -336,7 +337,8 @@ class ProcessingStore:
         # `request_ledger` row) is sufficient to collapse "same request_id
         # twice" into one append.
         self._seen_event_request_ids: set[str] = set()
-        self._initialize()
+        with self._connect() as db:
+            schema.initialize(db)
         if recover_jobs:
             self._recover_jobs()
             self._recover_work_orders()
@@ -347,320 +349,6 @@ class ProcessingStore:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
-
-    def _initialize(self) -> None:
-        with self._connect() as db:
-            # #269: the shipped `hybrid_pools` was session-keyed with no
-            # `work_order_id`, so `CREATE TABLE IF NOT EXISTS` below would
-            # no-op and every `hybrid_pool` call would raise. Dev-only data,
-            # so drop and recreate rather than copy forward.
-            legacy_hybrid_pool_columns = {
-                row["name"]
-                for row in db.execute("PRAGMA table_info(hybrid_pools)").fetchall()
-            }
-            if (
-                legacy_hybrid_pool_columns
-                and "work_order_id" not in legacy_hybrid_pool_columns
-            ):
-                db.execute("DROP TABLE hybrid_pools")
-            db.executescript(
-                """
-                PRAGMA journal_mode = WAL;
-                CREATE TABLE IF NOT EXISTS sessions (
-                    session_number INTEGER PRIMARY KEY AUTOINCREMENT,
-                    started_at TEXT NOT NULL UNIQUE,
-                    phase TEXT NOT NULL,
-                    slide_recovery_state TEXT NOT NULL DEFAULT 'waiting',
-                    finalized_at TEXT,
-                    last_finalization_error TEXT
-                );
-                CREATE TABLE IF NOT EXISTS sets (
-                    session_number INTEGER NOT NULL,
-                    block_id TEXT NOT NULL,
-                    capture_id TEXT,
-                    capture_path TEXT,
-                    checksum TEXT,
-                    preprocessing_status TEXT NOT NULL DEFAULT 'awaiting_capture',
-                    profile_enabled INTEGER NOT NULL DEFAULT 0,
-                    profile_queued_ns INTEGER,
-                    preprocessing_metadata TEXT,
-                    mask_path TEXT,
-                    qc_path TEXT,
-                    failure_reason TEXT,
-                    dismissed_at TEXT,
-                    unusable_reason TEXT,
-                    slide_capture_id TEXT,
-                    verdict TEXT,
-                    score REAL,
-                    decision_stage TEXT,
-                    decision_reason TEXT,
-                    decided_at TEXT,
-                    PRIMARY KEY (session_number, block_id),
-                    UNIQUE (capture_id),
-                    FOREIGN KEY (session_number) REFERENCES sessions(session_number)
-                );
-                CREATE TABLE IF NOT EXISTS receipts (
-                    capture_id TEXT PRIMARY KEY,
-                    checksum TEXT NOT NULL,
-                    session_number INTEGER NOT NULL,
-                    block_id TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS request_ledger (
-                    request_id          TEXT NOT NULL,
-                    method               TEXT NOT NULL,
-                    session_number       INTEGER NOT NULL,
-                    request_fingerprint  TEXT NOT NULL,
-                    response_json        TEXT NOT NULL,
-                    status               TEXT NOT NULL,
-                    recorded_at          TEXT NOT NULL,
-                    PRIMARY KEY (session_number, method, request_id)
-                );
-                CREATE TABLE IF NOT EXISTS slide_captures (
-                    capture_id TEXT PRIMARY KEY,
-                    session_number INTEGER NOT NULL,
-                    captured_at TEXT NOT NULL,
-                    capture_path TEXT NOT NULL,
-                    checksum TEXT NOT NULL,
-                    success INTEGER NOT NULL,
-                    reason TEXT NOT NULL,
-                    raw_payload TEXT,
-                    payload_format TEXT,
-                    block_id TEXT,
-                    slide_num TEXT,
-                    stain TEXT,
-                    -- Legacy physical name for the decoded laboratory work
-                    -- order. Keep it for durable-session compatibility; code
-                    -- exposes it as lab_work_order where possible. It is
-                    -- distinct from work_order_id, the local capture/scoring
-                    -- bracket record.
-                    work_order TEXT,
-                    email TEXT,
-                    genotype TEXT,
-                    engine TEXT,
-                    symbology TEXT,
-                    preprocessing TEXT,
-                    duration_ms REAL NOT NULL,
-                    attempts_json TEXT NOT NULL,
-                    verdict TEXT,
-                    claim_score REAL,
-                    claim_stage TEXT,
-                    claim_reason TEXT,
-                    claim_qc_path TEXT,
-                    claim_decided_at TEXT,
-                    FOREIGN KEY (session_number) REFERENCES sessions(session_number)
-                );
-                CREATE TABLE IF NOT EXISTS work_orders (
-                    work_order_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    session_number INTEGER NOT NULL,
-                    lifecycle_state TEXT NOT NULL,
-                    started_at TEXT,
-                    finished_at TEXT,
-                    verdict_csv_path TEXT,
-                    contact_sheet_dir TEXT,
-                    failure_reason TEXT,
-                    FOREIGN KEY (session_number) REFERENCES sessions(session_number)
-                );
-                -- #269: keyed by work_order_id (the durably unique bracket
-                -- that froze it), NOT session_number -- #250 shipped a
-                -- deliberate v1 simplification (session_number PRIMARY KEY)
-                -- that was only safe while Hybrid could not open a second
-                -- work_orders bracket. This is that re-key: work_order_id is
-                -- globally unique (work_orders.work_order_id is an
-                -- AUTOINCREMENT primary key, not scoped per session), so a
-                -- pool is physically addressed by the work order that froze
-                -- it -- this is the isolation invariant's structural
-                -- enforcement point, not a convention a caller must
-                -- remember. session_number remains an ordinary column for
-                -- convenient joins/lookups only.
-                CREATE TABLE IF NOT EXISTS hybrid_pools (
-                    work_order_id INTEGER PRIMARY KEY,
-                    session_number INTEGER NOT NULL,
-                    frozen_at TEXT NOT NULL,
-                    block_ids TEXT NOT NULL,
-                    descriptor_names TEXT NOT NULL,
-                    candidate_configuration TEXT,
-                    manifest_path TEXT NOT NULL,
-                    archive_path TEXT NOT NULL,
-                    FOREIGN KEY (work_order_id) REFERENCES work_orders(work_order_id),
-                    FOREIGN KEY (session_number) REFERENCES sessions(session_number)
-                );
-                CREATE TABLE IF NOT EXISTS matching_pairs (
-                    pair_id TEXT PRIMARY KEY,
-                    session_number INTEGER NOT NULL,
-                    work_order TEXT NOT NULL,
-                    block_id TEXT NOT NULL,
-                    slide_capture_id TEXT NOT NULL,
-                    pair_source TEXT NOT NULL,
-                    is_match INTEGER,
-                    classical_score REAL,
-                    rank_for_block INTEGER,
-                    metric TEXT,
-                    scored_at TEXT,
-                    FOREIGN KEY (session_number) REFERENCES sessions(session_number)
-                );
-                CREATE TABLE IF NOT EXISTS capture_notes (
-                    session_number INTEGER NOT NULL,
-                    capture_id TEXT NOT NULL,
-                    block_id TEXT,
-                    note TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (session_number) REFERENCES sessions(session_number)
-                );
-                CREATE INDEX IF NOT EXISTS matching_pairs_wo
-                    ON matching_pairs(session_number, work_order);
-                """
-            )
-            ledger_pk = [
-                row["name"]
-                for row in sorted(
-                    db.execute("PRAGMA table_info(request_ledger)").fetchall(),
-                    key=lambda row: row["pk"],
-                )
-                if row["pk"]
-            ]
-            if ledger_pk == ["request_id"]:
-                db.executescript(
-                    """
-                    ALTER TABLE request_ledger RENAME TO request_ledger_legacy;
-                    CREATE TABLE request_ledger (
-                        request_id          TEXT NOT NULL,
-                        method               TEXT NOT NULL,
-                        session_number       INTEGER NOT NULL,
-                        request_fingerprint  TEXT NOT NULL,
-                        response_json        TEXT NOT NULL,
-                        status               TEXT NOT NULL,
-                        recorded_at          TEXT NOT NULL,
-                        PRIMARY KEY (session_number, method, request_id)
-                    );
-                    INSERT INTO request_ledger
-                    SELECT * FROM request_ledger_legacy;
-                    DROP TABLE request_ledger_legacy;
-                    """
-                )
-            columns = {
-                row["name"] for row in db.execute("PRAGMA table_info(sets)").fetchall()
-            }
-            for name, decl in (
-                ("failure_reason", "TEXT"),
-                ("dismissed_at", "TEXT"),
-                ("unusable_reason", "TEXT"),
-                ("slide_capture_id", "TEXT"),
-                ("verdict", "TEXT"),
-                ("score", "REAL"),
-                ("decision_stage", "TEXT"),
-                ("decision_reason", "TEXT"),
-                ("decided_at", "TEXT"),
-                ("work_order_id", "INTEGER REFERENCES work_orders(work_order_id)"),
-                ("profile_enabled", "INTEGER NOT NULL DEFAULT 0"),
-                ("profile_queued_ns", "INTEGER"),
-            ):
-                if name not in columns:
-                    db.execute(f"ALTER TABLE sets ADD COLUMN {name} {decl}")
-            session_columns = {
-                row["name"]
-                for row in db.execute("PRAGMA table_info(sessions)").fetchall()
-            }
-            if "slide_recovery_state" not in session_columns:
-                db.execute(
-                    "ALTER TABLE sessions ADD COLUMN slide_recovery_state "
-                    "TEXT NOT NULL DEFAULT 'waiting'"
-                )
-            for name, decl in (
-                ("finalized_at", "TEXT"),
-                ("last_finalization_error", "TEXT"),
-                # #269: durable session scoring mode, written once at
-                # start_session, so finish_work_order/_recover_work_orders
-                # read it directly instead of inferring it from whether a
-                # hybrid_pools row happens to exist. Pre-#269 rows default to
-                # 'normal', which answers the only question it controls.
-                ("session_mode", "TEXT NOT NULL DEFAULT 'normal'"),
-            ):
-                if name not in session_columns:
-                    db.execute(f"ALTER TABLE sessions ADD COLUMN {name} {decl}")
-            hybrid_pool_columns = {
-                row["name"] for row in db.execute("PRAGMA table_info(hybrid_pools)").fetchall()
-            }
-            if "candidate_configuration" not in hybrid_pool_columns:
-                db.execute("ALTER TABLE hybrid_pools ADD COLUMN candidate_configuration TEXT")
-            slide_capture_columns = {
-                row["name"]
-                for row in db.execute(
-                    "PRAGMA table_info(slide_captures)"
-                ).fetchall()
-            }
-            for name, decl in (
-                ("verdict", "TEXT"),
-                ("claim_score", "REAL"),
-                ("claim_stage", "TEXT"),
-                ("claim_reason", "TEXT"),
-                ("claim_qc_path", "TEXT"),
-                ("claim_decided_at", "TEXT"),
-                ("work_order_id", "INTEGER REFERENCES work_orders(work_order_id)"),
-                ("top_block", "TEXT"),
-                ("near_miss_blocks", "TEXT"),
-                # Every Hybrid score must remain inspectable after the
-                # worker finishes.  `matching_pairs` holds the individual
-                # scored candidates; these columns retain the ranking summary
-                # used by `evaluate_work_order` without asking a later reader
-                # to reconstruct it from a mutable pool or a display string.
-                # NULL means no ranked comparison was possible (for example a
-                # gate-failed slide), never a synthetic zero score.
-                ("top_score", "REAL"),
-                ("runner_up_score", "REAL"),
-                ("match_margin", "REAL"),
-                # #252/ADR 0017: the durable retrieval per-slide job queue.
-                # States: 'queued'/'preparing'/'scoring'/'complete'/'error',
-                # plus 'superseded' (#256). NULL means "not a retrieval job"
-                # (every NORMAL row, Hybrid out-of-pool row, pre-queue row)
-                # and must stay the read signal for "no background job".
-                ("job_state", "TEXT"),
-                # #253: durable audit evidence for one slide's Heuristic
-                # Candidate Band selection (`_persist_candidate_selection`).
-                # Additive ALTER, same reasoning as `job_state` immediately
-                # above: `slide_captures` already has real committed rows, so
-                # a bare `CREATE TABLE IF NOT EXISTS` would silently no-op and
-                # every write to this column would raise `OperationalError:
-                # no such column` on a real pre-#253 database. NULL means "no
-                # selection was ever recorded for this slide" -- every
-                # NORMAL/OPEN_RETRIEVAL row, and every pre-#253 Hybrid row.
-                ("candidate_selection_json", "TEXT"),
-                # #254: durable Hybrid Shadow safety evidence -- complete-pool
-                # verdict vs. proposed-Hybrid-subset verdict, both margins, and
-                # the candidate/pruned id sets. NULL means not a shadow slide,
-                # a gate-failed slide, or a degraded persist (never an error
-                # job_state). Analysis evidence only: no kiosk screen or CSV
-                # reads it.
-                ("shadow_comparison_json", "TEXT"),
-                # #255: scheduling-order key for the Hybrid per-slide job
-                # queue. NULL means ordinary FIFO by captured_at/capture_id.
-                # Non-NULL sorts ahead of every NULL row, smallest first;
-                # #256's accepted recapture is the only writer, so recaptures
-                # jump the queue live and after restart
-                # (`_recover_retrieval_jobs` orders by this same column).
-                ("priority", "INTEGER"),
-                # #258: durable per-slide Hybrid worker timing.
-                # `profile_enabled=1` is the one gate `list_hybrid_profile_rows`
-                # filters on, so no `--profile` means nothing is collected or
-                # exposed; every other column here is NULL when it is 0.
-                # `profile_queued_ns` is the enqueue timestamp (always via the
-                # injectable `self._profile_clock_ns`). `profile_current_stage`
-                # is the `PROFILE_STAGE_ORDER` stage the worker is inside while
-                # pending. `profile_stage_ms_json` is the finished breakdown; a
-                # stage that never ran is an absent key, never a zero.
-                # `profile_shadow` is written once at enqueue from the durable
-                # `session_mode`, so shadow timing can never be read as pruned
-                # Hybrid timing in the persisted data.
-                ("profile_enabled", "INTEGER NOT NULL DEFAULT 0"),
-                ("profile_queued_ns", "INTEGER"),
-                ("profile_current_stage", "TEXT"),
-                ("profile_stage_ms_json", "TEXT"),
-                ("profile_total_ms", "INTEGER"),
-                ("profile_shadow", "INTEGER"),
-            ):
-                if name not in slide_capture_columns:
-                    db.execute(
-                        f"ALTER TABLE slide_captures ADD COLUMN {name} {decl}"
-                    )
 
     def start_session(
         self, *, started_at: datetime, session_mode: str = "normal",
@@ -722,33 +410,15 @@ class ProcessingStore:
         return identity
 
     def _session_mode(self, session_number: int) -> str:
-        """Read the persisted ``sessions.session_mode`` for one session.
-
-        #269: the durable fact ``finish_work_order``/``_recover_work_orders``
-        gate the N-by-N scoring path on, instead of inferring Hybrid-ness from
-        whether a ``hybrid_pools`` row happens to exist (see the design-gap
-        note on ``finish_work_order``).
-
-        #269 FIX5d: fails CLOSED (raises) for an unknown session number,
-        rather than defaulting to ``'normal'``. Defaulting to ``'normal'``
-        here is a safety-gate failure-OPEN bug: this is the one fact
-        ``finish_work_order`` uses to decide whether a work order may run
-        the full N-by-N scoring path, so silently guessing "not Hybrid" for
-        a session this can't find is exactly backwards -- it would let a
-        Hybrid work order whose session row is somehow missing fall through
-        to full N-by-N scoring instead of being safely excluded from it. The
-        sole caller, ``finish_work_order``, always resolves ``session_number``
-        moments earlier from an already-open ``work_orders`` row, and
-        ``work_orders.session_number`` is FK-constrained to ``sessions``, so
-        this raise is unreachable on that live path today; it exists purely
-        as a fail-closed backstop against a future caller or a corrupted
-        database, not a case this module expects to hit.
-        """
         with self._connect() as db:
-            row = db.execute(
-                "SELECT session_mode FROM sessions WHERE session_number=?",
-                (session_number,),
-            ).fetchone()
+            return self._read_session_mode(db, session_number)
+
+    @staticmethod
+    def _read_session_mode(db: sqlite3.Connection, session_number: int) -> str:
+        """Missing mode must never silently enable full-pool scoring."""
+        row = db.execute(
+            "SELECT session_mode FROM sessions WHERE session_number=?", (session_number,),
+        ).fetchone()
         if row is None:
             raise ValueError(f"unknown session: {session_number}")
         return str(row["session_mode"])
@@ -3820,148 +3490,63 @@ class ProcessingStore:
             raise KeyError(work_order_id)
         return dict(row)
 
-    def list_results_ready_work_orders(
-        self, session_number: int
-    ) -> tuple[dict[str, object], ...]:
-        """The kiosk results table's data source (#150): one row per slide,
-        aggregated across EVERY ``results_ready`` work order in the session
-        -- not a single-order picker -- so any order finished this session
-        is viewable without re-scanning. Pure read of columns #149's
-        ``_finalize_claim`` already populates; no new schema, no CSV
-        re-parsing. ``_finalize_claim`` writes the verdict to ``sets`` (the
-        canonical home) when a matching set row exists, and only falls back
-        to ``slide_captures`` when it doesn't (no set to durably hold it) --
-        so this reads both and prefers ``sets``. A work order still
-        ``capturing``/``finalized``/``scoring`` contributes no rows until it
-        reaches ``results_ready``.
-        """
-        with self._connect() as db:
-            rows = db.execute(
-                """SELECT sc.capture_id AS capture_id, sc.block_id AS block_id,
-                          COALESCE(s.verdict, sc.verdict) AS verdict,
-                          COALESCE(s.score, sc.claim_score) AS claim_score,
-                          COALESCE(s.decision_reason, sc.claim_reason)
-                              AS claim_reason,
-                          sc.work_order_id AS work_order_id,
-                          sc.work_order AS lab_work_order,
-                          sc.work_order AS work_order,
-                          sc.top_block AS top_block,
-                          wo.contact_sheet_dir AS contact_sheet_dir
-                   FROM slide_captures AS sc
-                   JOIN work_orders AS wo
-                     ON wo.work_order_id = sc.work_order_id
-                    AND wo.session_number = sc.session_number
-                   LEFT JOIN sets AS s
-                     ON s.session_number = sc.session_number
-                    AND s.slide_capture_id = sc.capture_id
-                   WHERE sc.session_number=? AND wo.lifecycle_state='results_ready'
-                   ORDER BY sc.captured_at, sc.capture_id""",
-                (session_number,),
-            ).fetchall()
+    @staticmethod
+    def _result_rows(db: sqlite3.Connection, session_number: int, *, live: bool):
+        """Prefer the set verdict. Only live views expose in-flight job states."""
+        if live:
+            visible = """sc.success=1 AND sc.block_id IS NOT NULL
+                         AND sc.job_state IS NOT 'superseded'"""
+        else:
+            visible = "wo.lifecycle_state='results_ready'"
+        rows = db.execute(
+            f"""SELECT sc.capture_id, sc.block_id,
+                       CASE
+                           WHEN :live AND sc.job_state='error' THEN 'ERROR'
+                           WHEN :live AND sc.job_state IN ('queued', 'preparing', 'scoring')
+                               THEN 'PENDING'
+                           ELSE COALESCE(s.verdict, sc.verdict)
+                       END AS verdict,
+                       COALESCE(s.score, sc.claim_score) AS claim_score,
+                       COALESCE(s.decision_reason, sc.claim_reason) AS claim_reason,
+                       sc.work_order_id, sc.work_order AS lab_work_order,
+                       sc.work_order, sc.top_block, wo.contact_sheet_dir
+                FROM slide_captures AS sc
+                JOIN work_orders AS wo
+                  ON wo.work_order_id = sc.work_order_id
+                 AND wo.session_number = sc.session_number
+                LEFT JOIN sets AS s
+                  ON s.session_number = sc.session_number
+                 AND s.slide_capture_id = sc.capture_id
+                WHERE sc.session_number=:session AND {visible}
+                ORDER BY sc.captured_at, sc.capture_id""",
+            {"session": session_number, "live": live},
+        )
         return tuple(dict(row) for row in rows)
 
-    def list_retrieval_results(
-        self, session_number: int
-    ) -> tuple[dict[str, object], ...]:
-        """Live kiosk rows for per-slide retrieval jobs.
+    def list_results_ready_work_orders(self, session_number: int) -> tuple[dict, ...]:
+        with self._connect() as db:
+            return self._result_rows(db, session_number, live=False)
 
-        One row per successfully decoded Open Retrieval, Hybrid, or Hybrid
-        Shadow slide claim, across every work order rather than only
-        ``results_ready`` ones, which is what separates this from
-        `list_results_ready_work_orders`. Failed/unresolved captures stay
-        capture-recovery audit data, not result rows.
+    def list_retrieval_results(self, session_number: int) -> tuple[dict, ...]:
+        return self._live_results(session_number, hybrid_only=False)
 
-        Same projected keys as `list_results_ready_work_orders`, so
-        ``kiosk/results_table.py:project_results_table`` consumes either
-        unchanged. ``work_order`` is a backward-compatible alias for
-        ``lab_work_order``.
+    def list_hybrid_results(self, session_number: int) -> tuple[dict, ...]:
+        return self._live_results(session_number, hybrid_only=True)
 
-        ``verdict`` is a projection of the row's internal ``job_state``,
-        never the durable column::
-
-            job_state='error'                              -> "ERROR"
-            job_state in ('queued', 'preparing', 'scoring') -> "PENDING"
-            otherwise (NULL, or 'complete')                -> the durable
-                                                              PASS/REVIEW
-
-        "ERROR"/"PENDING" exist only in this projection and are never
-        written durably; internal lifecycle states must never reach a caller.
-        A ``superseded`` row (#256) is excluded by the WHERE clause rather
-        than mapped: its stale verdict would be indistinguishable from the
-        active result. A block mid-recapture therefore shows no row for one
-        moment, which an operator waits out, rather than a wrong verdict they
-        could act on.
-
-        Gated on the durable ``sessions.session_mode``; NORMAL returns an
-        empty tuple.
-
-        MUST NOT RAISE. This is polled from the kiosk camera loop, where a
-        raise would reach `_camera_loop`'s bare except and kill the loop. Any
-        failure, including `_session_mode`'s ValueError for an unknown
-        session, degrades to an empty tuple via `_log_durable_exception`.
-        """
+    def _live_results(self, session_number: int, *, hybrid_only: bool) -> tuple[dict, ...]:
+        """Keep the camera loop running if the results poll fails."""
         try:
-            mode = self._session_mode(session_number)
-            if mode not in (
-                SessionMode.OPEN_RETRIEVAL.value,
-                SessionMode.HYBRID.value,
-                SessionMode.HYBRID_SHADOW.value,
-            ):
-                return ()
             with self._connect() as db:
-                rows = db.execute(
-                    """SELECT sc.capture_id AS capture_id, sc.block_id AS block_id,
-                              CASE
-                                  WHEN sc.job_state='error' THEN 'ERROR'
-                                  WHEN sc.job_state IN ('queued', 'preparing', 'scoring')
-                                      THEN 'PENDING'
-                                  ELSE COALESCE(s.verdict, sc.verdict)
-                              END AS verdict,
-                              COALESCE(s.score, sc.claim_score) AS claim_score,
-                              COALESCE(s.decision_reason, sc.claim_reason)
-                                  AS claim_reason,
-                              sc.work_order_id AS work_order_id,
-                              sc.work_order AS lab_work_order,
-                              sc.work_order AS work_order,
-                              sc.top_block AS top_block,
-                              wo.contact_sheet_dir AS contact_sheet_dir
-                       FROM slide_captures AS sc
-                       JOIN work_orders AS wo
-                         ON wo.work_order_id = sc.work_order_id
-                        AND wo.session_number = sc.session_number
-                       LEFT JOIN sets AS s
-                         ON s.session_number = sc.session_number
-                        AND s.slide_capture_id = sc.capture_id
-                       WHERE sc.session_number=? AND sc.success=1
-                         AND sc.block_id IS NOT NULL
-                         AND sc.job_state IS NOT 'superseded'
-                       ORDER BY sc.captured_at, sc.capture_id""",
-                    (session_number,),
-                ).fetchall()
-            return tuple(dict(row) for row in rows)
-        except Exception as exc:  # fail closed: never let a poll loop die on this
-            self._log_durable_exception(
-                session_number, "list_hybrid_results_failed",
-                f"list_hybrid_results raised for session {session_number}; "
-                "degrading to an empty tuple so the kiosk poll loop survives",
-                exc,
-            )
-            return ()
-
-    def list_hybrid_results(self, session_number: int) -> tuple[dict[str, object], ...]:
-        """Backward-compatible Hybrid-only view of live retrieval rows."""
-        try:
-            if self._session_mode(session_number) not in (
-                SessionMode.HYBRID.value, SessionMode.HYBRID_SHADOW.value,
-            ):
+                mode = self._read_session_mode(db, session_number)
+                if mode in (SessionMode.HYBRID.value, SessionMode.HYBRID_SHADOW.value):
+                    return self._result_rows(db, session_number, live=True)
+                if not hybrid_only and mode == SessionMode.OPEN_RETRIEVAL.value:
+                    return self._result_rows(db, session_number, live=True)
                 return ()
-            return self.list_retrieval_results(session_number)
         except Exception as exc:
             self._log_durable_exception(
-                session_number, "list_retrieval_results_failed",
-                f"list_retrieval_results raised for session {session_number}; "
-                "degrading to an empty tuple so the kiosk poll loop survives",
-                exc,
+                session_number, "list_hybrid_results_failed",
+                f"Could not read retrieval results for session {session_number}", exc,
             )
             return ()
 
@@ -5252,14 +4837,16 @@ class ProcessingStore:
         self._emit(session_number, "waiting_for_slide", "Waiting for slide")
 
     def active_warnings(self, session_number: int) -> tuple[FailedBlockWarning, ...]:
-        """Return presentation-independent recovery actions for failed blocks."""
         with self._connect() as db:
-            rows = db.execute(
-                """SELECT block_id, failure_reason, qc_path FROM sets
-                   WHERE session_number=? AND preprocessing_status='failed'
-                   ORDER BY rowid""",
-                (session_number,),
-            ).fetchall()
+            return self._warnings(db, session_number)
+
+    @staticmethod
+    def _warnings(db: sqlite3.Connection, session_number: int) -> tuple[FailedBlockWarning, ...]:
+        rows = db.execute(
+            """SELECT block_id, failure_reason, qc_path FROM sets
+               WHERE session_number=? AND preprocessing_status='failed' ORDER BY rowid""",
+            (session_number,),
+        )
         return tuple(
             FailedBlockWarning(
                 str(row["block_id"]), str(row["failure_reason"]), Path(row["qc_path"])
@@ -5271,13 +4858,14 @@ class ProcessingStore:
         """Compact processed/PASS/REVIEW counts plus expandable detail."""
         with self._connect() as db:
             counts = db.execute(
-                """SELECT
-                   COUNT(*) AS processed,
-                   SUM(CASE WHEN verdict='PASS' THEN 1 ELSE 0 END) AS passed,
-                   SUM(CASE WHEN verdict='REVIEW' THEN 1 ELSE 0 END) AS reviewed
-                   FROM sets WHERE session_number=? AND verdict IS NOT NULL""",
+                """SELECT COUNT(verdict) AS processed,
+                          COUNT(CASE WHEN verdict='PASS' THEN 1 END) AS passed,
+                          COUNT(CASE WHEN verdict='REVIEW' THEN 1 END) AS reviewed,
+                          COUNT(CASE WHEN dismissed_at IS NULL THEN 1 END) AS captured
+                   FROM sets WHERE session_number=?""",
                 (session.number,),
-            ).fetchall()
+            ).fetchone()
+            failures = self._warnings(db, session.number)
             finalization_error = db.execute(
                 "SELECT last_finalization_error FROM sessions WHERE session_number=?",
                 (session.number,),
@@ -5299,25 +4887,15 @@ class ProcessingStore:
                    WHERE session_number=? AND success=0 ORDER BY captured_at""",
                 (session.number,),
             ).fetchall()
-            # #188: a dismissed block (operator resolved a preprocessing
-            # failure as unusable) is not real work left to resume -- exclude
-            # it so an all-dismissed session doesn't misread as "unfinished."
-            blocks_captured = db.execute(
-                """SELECT COUNT(*) AS total FROM sets
-                   WHERE session_number=? AND dismissed_at IS NULL""",
-                (session.number,),
-            ).fetchone()["total"]
-        processed = sum(row["processed"] or 0 for row in counts)
-        passed = sum(row["passed"] or 0 for row in counts)
-        reviewed = sum(row["reviewed"] or 0 for row in counts)
         return SessionSummary(
-            session.number, session.started_at, processed, passed, reviewed,
+            session.number, session.started_at, counts["processed"],
+            counts["passed"], counts["reviewed"],
             missing_slides=tuple(row["block_id"] for row in missing),
-            block_failures=self.active_warnings(session.number),
+            block_failures=failures,
             skipped_decodes=tuple(row["capture_id"] for row in skipped),
             pending_blocks=tuple(row["block_id"] for row in pending),
             finalization_error=finalization_error,
-            blocks_captured=int(blocks_captured or 0),
+            blocks_captured=counts["captured"],
         )
 
     def dismiss_block(
@@ -5374,16 +4952,14 @@ class ProcessingStore:
             phase = db.execute(
                 "SELECT phase FROM sessions WHERE session_number=?", (session.number,)
             ).fetchone()["phase"]
-            pending = db.execute(
-                """SELECT COUNT(*) AS count FROM sets WHERE session_number=?
-                   AND preprocessing_status IN ('queued', 'processing')""",
+            pending, unresolved = db.execute(
+                """SELECT COUNT(CASE WHEN preprocessing_status IN ('queued', 'processing')
+                                     THEN 1 END),
+                          COUNT(CASE WHEN preprocessing_status NOT IN ('complete', 'unusable')
+                                     THEN 1 END)
+                   FROM sets WHERE session_number=?""",
                 (session.number,),
-            ).fetchone()["count"]
-            unresolved = db.execute(
-                """SELECT COUNT(*) AS count FROM sets WHERE session_number=?
-                   AND preprocessing_status NOT IN ('complete', 'unusable')""",
-                (session.number,),
-            ).fetchone()["count"]
+            ).fetchone()
             latest = db.execute(
                 """SELECT block_id, preprocessing_status FROM sets
                    WHERE session_number=? AND capture_id IS NOT NULL

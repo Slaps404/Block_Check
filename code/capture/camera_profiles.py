@@ -2,8 +2,9 @@
 
 Production remains the IMX477 HQ contract in ``constants``. The ``imx219``
 profile (Camera Module v2.1) is a smoke-test overlay: it retargets still
-request/validation sizes only. Exposures, colour gains, framing, and CV
-thresholds stay HQ-tuned and are not trustworthy on v2.1 without retune.
+request/validation sizes only. ``imx708`` (Camera Module 3) is the same kind
+of overlay at its 16:9 sizes. Exposures, colour gains, framing, and CV
+thresholds stay HQ-tuned and are not trustworthy on either without retune.
 """
 from __future__ import annotations
 
@@ -34,6 +35,12 @@ CAMERA_PROFILES: dict[str, CameraProfile] = {
         slide_dimensions=(1640, 1232),
         smoke_only=True,
     ),
+    "imx708": CameraProfile(
+        name="imx708",
+        native_dimensions=(4608, 2592),
+        slide_dimensions=(2304, 1296),
+        smoke_only=True,
+    ),
 }
 
 CAMERA_PROFILE_ALIASES: dict[str, str] = {
@@ -41,6 +48,9 @@ CAMERA_PROFILE_ALIASES: dict[str, str] = {
     "v2.1": "imx219",
     "v21": "imx219",
     "camera-v2": "imx219",
+    "708": "imx708",
+    "v3": "imx708",
+    "camera-v3": "imx708",
 }
 
 _active_profile_name = DEFAULT_CAMERA_PROFILE

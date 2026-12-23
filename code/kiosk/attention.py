@@ -1,21 +1,4 @@
-"""#256: the Hybrid "slide needs attention" banner projection.
-
-A THIRD, non-interrupting layer alongside the existing WS-A offline banner
-(``.offline-banner`` in ``code/kiosk/static/index.html``) -- the shape this
-deliberately copies: a static, layered notice that never tears down the
-routed screen beneath it. Explicitly NOT the screen-18 duplicate-scan
-overlay (``.overlay``), which is a full-screen takeover -- the wrong shape
-for a late background-job outcome, which must never hijack an active
-capture screen.
-
-Pure function of already-projected result rows plus the two live
-work-order signals the router already reads (``work_order_open``,
-``open_work_order_id``) -- no I/O, no store call of its own, so it can
-never be the thing that raises on the kiosk poll path. ``KioskRelay``
-wraps the call in its own try/except (blast-radius rule: a raise here must
-degrade to "no banner", never reach ``_camera_loop``'s bare ``except
-Exception``).
-"""
+"""Show the first Hybrid processing error without interrupting capture."""
 from __future__ import annotations
 
 from typing import Any, Mapping, Sequence

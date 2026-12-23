@@ -26,7 +26,7 @@ from threading import Thread
 from typing import cast
 from urllib.parse import parse_qs, urlparse
 
-from kiosk.screens import CATALOG
+from kiosk.screens import CATALOG, render_index
 from transport.remote import TransportError
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -176,6 +176,8 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError:
             self._send_json(404, {"error": f"missing asset: {path.name}"})
             return
+        if path.name == "index.html":
+            data = render_index(data)
         self._send_bytes(200, content_type, data)
 
     def _send_bytes(self, status: int, content_type: str, data: bytes) -> None:

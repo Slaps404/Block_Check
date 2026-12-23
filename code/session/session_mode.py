@@ -1,19 +1,4 @@
-"""Explicit, mutually exclusive session scoring mode (#247 prefactor).
-
-Independent mode booleans (``open_retrieval``, ``hybrid``,
-``hybrid_shadow``) can be true at once, which is a meaningless state. This
-module resolves them into one explicit, exhaustive, four-member
-:class:`SessionMode` and rejects any conflicting combination loudly instead
-of picking a winner.
-
-``--profile`` is a deliberately separate, orthogonal instrumentation axis
-(see CONTEXT.md "Profile Mode") -- it is not a scoring mode and has no
-member here and no parameter on :func:`resolve_session_mode`.
-
-Pure data in, enum out -- no cv2/numpy/scipy, no I/O, no argparse
-dependency. Mirrors the ``evaluate_work_order``/``WorkOrderVerdict`` pattern
-in ``code/retrieval/work_order_evaluator.py``.
-"""
+"""Resolve mutually exclusive scoring flags. Profiling works in every mode."""
 from __future__ import annotations
 
 from enum import Enum
@@ -35,9 +20,6 @@ class SessionMode(Enum):
     HYBRID_SHADOW = "hybrid_shadow"
 
 
-# Every call site (argparse, the PowerShell launcher help text, error
-# messages) must read these constants rather than the literal strings, so a
-# flag rename stays a one-line change here.
 OPEN_RETRIEVAL_FLAG = "--open-retrieval"
 HYBRID_FLAG = "--hybrid"
 HYBRID_SHADOW_FLAG = "--hybrid-shadow"
