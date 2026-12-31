@@ -23,11 +23,12 @@ from camera_calibration import (
 )
 from capture_runtime import PREVIEW_SIZE, CameraSettings, camera_settings_for
 from constants import CALIBRATION_MIN_BACKGROUND_LUMA
-from webcam_lock import apply_lock, correct_color, load_lock
+from webcam_lock import apply_lock, correct_color, load_lock, set_auto_exposure
 
 DEFAULT_USB_SLIDE_SIZE = (1920, 1080)
 STILL_FLUSH_FRAMES = 4  # drop frames buffered before the backlight settled
 BASELINE_FRAMES = 10
+BLACK_FRAME_RETRIES = 3  # the C920 sometimes sends a black frame mid-stream
 
 
 def apply_usb_slide_size(size: tuple[int, int], *, blocks: bool = False) -> None:
@@ -121,27 +122,55 @@ def reset_webcam() -> bool:
     return True
 
 
-def _healthy(capture) -> bool:
-    for _ in range(10):
+HEALTH_WAIT_S = 2.5  # the C920 can send black frames for a while after opening
+REOPEN_WAIT_S = 1.5
+
+
+def _healthy(capture, wait_s: float | None = None) -> bool:
+    """True once a real (non-black) frame arrives in time."""
+    deadline = time.monotonic() + (HEALTH_WAIT_S if wait_s is None else wait_s)
+    while True:
         ok, frame = capture.read()
         if ok and frame is not None and frame.mean() > 1.0:
             return True
-    return False
+        if time.monotonic() >= deadline:
+            return False
+        if not ok:
+            time.sleep(0.05)
+
+
+def _only_dark(capture) -> bool:
+    """True when a black view is just the saved short exposure with the light off."""
+    lock = load_lock()
+    if lock is None:
+        return False
+    set_auto_exposure(capture)
+    alive = _healthy(capture)
+    apply_lock(capture, lock)
+    return alive
 
 
 def _open_cv2(index: int | None, size: tuple[int, int]):
-    """Open the webcam; on Windows a frozen C920 is restarted once and retried."""
-    try:
-        capture = _open_cv2_once(index, size)
-        if sys.platform != "win32" or _healthy(capture):
+    """Open the webcam; on Windows retry, then restart a frozen C920 once."""
+    if sys.platform != "win32":
+        return _open_cv2_once(index, size)
+    problem = ""
+    for attempt in range(2):
+        if attempt:
+            time.sleep(REOPEN_WAIT_S)
+        try:
+            capture = _open_cv2_once(index, size)
+        except OSError:
+            problem = ("will not open. Close Logi Tune, Camera, Teams and other BlockCheck "
+                       "windows, and check the camera number")
+            continue
+        if _healthy(capture) or (not attempt and _only_dark(capture)):
             return capture
         capture.release()
-    except OSError:
-        if sys.platform != "win32":
-            raise
+        problem = "opens but sends no picture"
     if not reset_webcam():
-        raise OSError(f"USB camera {index} is frozen (replug it, or run "
-                      "tools\\install_webcam_reset.ps1 once so it restarts itself)")
+        raise OSError(f"USB camera {index} {problem}. If that does not help, replug it, or run "
+                      "tools\\install_webcam_reset.ps1 once so it restarts itself")
     return _open_cv2_once(index, size)
 
 
@@ -180,6 +209,7 @@ class UsbSlideCamera:
         self._open = capture_factory or _open_cv2
         self._capture = None
         self._bgr_gains = (1.0, 1.0, 1.0)
+        self._black_frames = 0
         self._lock = threading.RLock()
         self._preview_size = PREVIEW_SIZE
         self._active_mode: str | None = None
@@ -195,8 +225,22 @@ class UsbSlideCamera:
                 self._bgr_gains = lock.bgr_gains
         return self._capture
 
+    def _read_skipping_black(self):
+        """A frame, skipping short black dropouts. A light that is off stays black."""
+        device = self._device()
+        for attempt in range(BLACK_FRAME_RETRIES + 1):
+            ok, frame = device.read()
+            if not ok or frame is None or frame[::16, ::16].mean() > 1.0:
+                break
+        else:
+            return ok, frame
+        if attempt:
+            self._black_frames += attempt
+            print(f"Webcam sent a black frame; skipped ({self._black_frames} so far)", flush=True)
+        return ok, frame
+
     def _read(self) -> np.ndarray:
-        ok, frame = self._device().read()
+        ok, frame = self._read_skipping_black()
         if not ok or frame is None:
             raise OSError(f"USB camera {self._index} returned no frame")
         height, width = frame.shape[:2]

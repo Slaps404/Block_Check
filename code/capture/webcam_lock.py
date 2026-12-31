@@ -204,6 +204,11 @@ def apply_lock(capture, lock: WebcamLock) -> None:
     capture.set(cv2.CAP_PROP_WB_TEMPERATURE, lock.wb_temperature)
 
 
+def set_auto_exposure(capture) -> None:
+    auto, _ = _AUTO_EXPOSURE[backend_name()]
+    capture.set(cv2.CAP_PROP_AUTO_EXPOSURE, auto)
+
+
 def save_lock(lock: WebcamLock, path: Path = LOCK_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(lock), indent=2))

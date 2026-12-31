@@ -129,6 +129,9 @@ class ProcessCameraAdapter:
         if connection is not None:
             connection.close()
         if process is not None and process.pid is not None:
+            # The closed pipe ends an idle worker, which then releases the camera.
+            # Killing it mid-stream can leave a C920 frozen until replugged.
+            process.join(timeout=CAMERA_WORKER_CLOSE_TIMEOUT_S)
             if process.is_alive():
                 process.terminate()
             process.join(timeout=CAMERA_WORKER_CLOSE_TIMEOUT_S)

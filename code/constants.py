@@ -242,7 +242,7 @@ CAMERA_STILL_TIMEOUT_S: float = 10.0
 
 # Bound native driver hangs as well as frame waits. Recovery replaces only
 # the camera worker, preserving the kiosk/session process.
-CAMERA_WORKER_TIMEOUT_S: float = 20.0
+CAMERA_WORKER_TIMEOUT_S: float = 30.0  # covers a webcam retry plus restart
 CAMERA_WORKER_CLOSE_TIMEOUT_S: float = 2.0
 
 # ---------------------------------------------------------------------------

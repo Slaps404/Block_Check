@@ -1095,9 +1095,23 @@
     bootPreviewTick = 0;
     const frameEl = $("idle-image-frame");
     const imgEl = $("idle-image");
+    let loading = null;
+    let loadingSince = 0;
     function poll() {
+      // Load off screen and keep the last good frame, so a slow or failed
+      // frame never shows as a black flash.
+      if (loading && Date.now() - loadingSince < 5000) return;
       bootPreviewTick += 1;
-      applyKioskImage(frameEl, imgEl, bootPreviewUrl(), true);
+      const next = new Image();
+      loading = next;
+      loadingSince = Date.now();
+      next.onload = () => {
+        if (loading !== next) return;
+        loading = null;
+        if (bootPreviewTimer) applyKioskImage(frameEl, imgEl, next.src, true);
+      };
+      next.onerror = () => { if (loading === next) loading = null; };
+      next.src = bootPreviewUrl();
     }
     poll();
     bootPreviewTimer = setInterval(poll, PREVIEW_POLL_MS);
