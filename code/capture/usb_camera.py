@@ -23,7 +23,7 @@ from camera_calibration import (
 )
 from capture_runtime import PREVIEW_SIZE, CameraSettings, camera_settings_for
 from constants import CALIBRATION_MIN_BACKGROUND_LUMA
-from webcam_lock import apply_lock, load_lock
+from webcam_lock import apply_lock, correct_color, load_lock
 
 DEFAULT_USB_SLIDE_SIZE = (1920, 1080)
 STILL_FLUSH_FRAMES = 4  # drop frames buffered before the backlight settled
@@ -179,6 +179,7 @@ class UsbSlideCamera:
         self._size = tuple(size)
         self._open = capture_factory or _open_cv2
         self._capture = None
+        self._bgr_gains = (1.0, 1.0, 1.0)
         self._lock = threading.RLock()
         self._preview_size = PREVIEW_SIZE
         self._active_mode: str | None = None
@@ -189,6 +190,9 @@ class UsbSlideCamera:
     def _device(self):
         if self._capture is None:
             self._capture = self._open(self._index, self._size)
+            lock = load_lock() if self._open is _open_cv2 else None
+            if lock is not None:
+                self._bgr_gains = lock.bgr_gains
         return self._capture
 
     def _read(self) -> np.ndarray:
@@ -201,7 +205,7 @@ class UsbSlideCamera:
                 f"USB camera {self._index} gave {width}x{height}, "
                 f"expected {self._size[0]}x{self._size[1]}"
             )
-        return frame
+        return correct_color(frame, self._bgr_gains)
 
     def start_preview(self, *, settings, size, fps):
         with self._lock:

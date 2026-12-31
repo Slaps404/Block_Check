@@ -27,10 +27,13 @@ from webcam_lock import (  # noqa: E402
     apply_lock,
     backend_name,
     choose_exposure,
+    correct_color,
     focus_supported,
+    load_lock,
     save_lock,
     settle_white_balance,
     sharpness,
+    station_camera_index,
     stream_healthy,
     sweep_focus,
 )
@@ -76,13 +79,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--index", type=int, default=None,
-                        help="Webcam index (default: auto on the Pi, 0 on Windows)")
+                        help="Webcam index (default: this PC's saved station setup)")
     parser.add_argument("--light-pin", type=int, default=None,
                         help="Slide light GPIO when run on the slide Pi (e.g. 17)")
     parser.add_argument("--light-url", default=None,
                         help="Slide Pi light service when run on the PC")
     parser.add_argument("--out", type=Path, default=default_out_dir())
     args = parser.parse_args()
+    if args.index is None and sys.platform == "win32":
+        args.index = station_camera_index()
 
     args.out.mkdir(parents=True, exist_ok=True)
     light = open_light(args)
@@ -105,12 +110,17 @@ def main() -> int:
             return 1
         if light is not None:
             light.set_brightness(1.0)
-        print("Letting white balance settle on the lit slide...")
-        wb = settle_white_balance(capture)
+        saved = load_lock()
+        if saved is not None and saved.bgr_gains != (1.0, 1.0, 1.0):
+            print("Keeping the saved color from LJI Webcam Color.")
+            wb, gains = saved.wb_temperature, saved.bgr_gains
+        else:
+            print("Letting white balance settle on the lit slide...")
+            wb, gains = settle_white_balance(capture), (1.0, 1.0, 1.0)
         print(f"white balance {wb:g} K\nFinding the brightest exposure that doesn't blow out:")
         exposure, flicker = choose_exposure(capture, on_try=lambda e, hi, m, f: print(
             f"  exposure {e:6g}  bright end {hi:5.1f}  mean {m:5.1f}  flicker {f * 100:4.1f}%"))
-        lock = WebcamLock(backend_name(), 0.0, exposure, 0.0, wb)
+        lock = WebcamLock(backend_name(), 0.0, exposure, 0.0, wb, gains)
         apply_lock(capture, lock)  # freeze exposure so only focus changes during the sweep
         print(f"exposure {exposure:g}, gain 0")
         if flicker > FLICKER_WARN:
@@ -130,7 +140,7 @@ def main() -> int:
 
         ok, frame = capture.read()
         if ok:
-            cv2.imwrite(str(args.out / "best_focus.png"), frame)
+            cv2.imwrite(str(args.out / "best_focus.png"), correct_color(frame, gains))
         save_chart(scores, best, args.out / "focus_sweep.png")
         worst = min(scores, key=scores.get)
         print(f"\nBest focus {best:g} (sharpness {scores[best]:.1f}; worst {worst:g} "

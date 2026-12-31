@@ -187,7 +187,12 @@ ssh esears@$PiIP "cd ~/ljiblockcheck && ./venv/bin/python tools/run_pi_session.p
 3. Close Logi Tune completely so it releases the camera. Run **LJI Lock Logi
    Tune settings**. Compare focus, exposure, gain and white balance. Type
    `SAVE` only if they agree. The lock is per Windows user.
-4. Reopen the camera in standalone mode to check sharpness and color. If the
+   **LJI Webcam Focus** does the same without Logi Tune. Run it with a labeled
+   slide in view and the light on.
+4. Take the slide out, keep the light on and run **LJI Webcam Color**. It
+   removes any color cast, including green, which white balance alone cannot.
+   Rerun it after changing the light or saving new Logi Tune settings.
+5. Reopen the camera in standalone mode to check sharpness and color. If the
    camera hangs, close all other previews and retry. Recheck after changing
    the camera, fixture or lighting.
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Callable
 
@@ -41,6 +41,8 @@ class WebcamLock:
     exposure: float
     gain: float
     wb_temperature: float
+    # White balance only shifts blue-yellow; these also remove a green cast.
+    bgr_gains: tuple[float, float, float] = (1.0, 1.0, 1.0)
 
 
 TILE_GRID = 8
@@ -211,9 +213,45 @@ def load_lock(path: Path = LOCK_PATH) -> WebcamLock | None:
     """The saved lock for this backend, or None (webcam then runs on auto)."""
     try:
         lock = WebcamLock(**json.loads(path.read_text()))
+        lock = replace(lock, bgr_gains=tuple(float(g) for g in lock.bgr_gains))
     except (OSError, ValueError, TypeError):
         return None
     return lock if lock.backend == backend_name() else None
+
+
+def station_camera_index() -> int | None:
+    """The webcam index saved for this PC, or None when there is no station setup."""
+    path = Path(__file__).resolve().parents[2] / "tools" / "stations.local.json"
+    try:
+        return int(json.loads(path.read_text("utf-8-sig"))["pc_camera_index"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def centre_bgr(frame: np.ndarray) -> np.ndarray:
+    """Median B, G, R of the middle ninth, away from any holder at the edges."""
+    h, w = frame.shape[:2]
+    return np.median(frame[h // 3:2 * h // 3, w // 3:2 * w // 3].reshape(-1, 3), axis=0)
+
+
+def neutral_gains(bgr) -> tuple[float, float, float]:
+    """Gains that turn the empty backlight's color neutral at the same brightness."""
+    bgr = np.asarray(bgr, dtype=float)
+    if bgr.max() >= CLIP_LUMA:
+        raise ValueError("the light is too bright to judge its color")
+    if bgr.min() < 20:
+        raise ValueError("the picture is too dark; is the slide light on?")
+    gains = bgr.mean() / bgr
+    if gains.min() < 0.5 or gains.max() > 2.0:
+        raise ValueError("the view is strongly colored; is only the white light in the middle?")
+    return tuple(round(float(g), 4) for g in gains)
+
+
+def correct_color(frame: np.ndarray, gains) -> np.ndarray:
+    if all(g == 1.0 for g in gains):
+        return frame
+    table = np.clip(np.arange(256)[:, None] * np.asarray(gains) + 0.5, 0, 255)
+    return cv2.LUT(frame, table.astype(np.uint8).reshape(256, 1, 3))
 
 
 def read_tuned_lock(capture) -> WebcamLock:

@@ -30,8 +30,10 @@ class LightService:
         if not 0.0 < brightness <= 1.0:
             raise ValueError("brightness must be within (0, 1]")
         with self._lock:
-            self._light.set_brightness(brightness)
-            self._brightness = brightness
+            # Rewriting the PWM restarts it, which can blink the light on every refresh.
+            if brightness != self._brightness:
+                self._light.set_brightness(brightness)
+                self._brightness = brightness
             self._deadline = self._clock() + self._timeout
             return self.state()
 
