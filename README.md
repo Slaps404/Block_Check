@@ -9,57 +9,81 @@ results for clinical decisions.
 
 | Station | Hardware | Local screen |
 | --- | --- | --- |
-| Block PC | Wi-Fi or Ethernet to Pi 5 with imaging camera on CAM 0 and barcode camera on CAM 1 | [Block kiosk](http://localhost:8080/) |
-| Slide PC | C920 on PC USB, Wi-Fi or Ethernet to Pi 3B+ controlling the LED through a MOSFET on BCM 17 | [Slide kiosk](http://localhost:8081/) |
+| Block PC | Ethernet cable to Pi 5 with imaging camera on CAM 0 and barcode camera on CAM 1 | [Block kiosk](http://localhost:8080/) |
+| Slide PC | C920 on PC USB, Ethernet cable to Pi 3B+ controlling the LED through a MOSFET on BCM 17 | [Slide kiosk](http://localhost:8081/) |
 
 For slides alone, complete steps 1–4 and use **Standalone slides** below.
 For pairing, also complete step 5. Set up [Mac access](#mac-access) before leaving the lab.
 
 ## 1. Connect the stations
 
-### Wi-Fi (recommended for this rollout)
+Both PCs stay on the LJI network. Each Pi connects by cable to its own PC and
+stays off the LJI network.
 
-Connect **both PCs and both Pis to approved lab Wi-Fi**. Leave IPv4 on
-automatic (DHCP). Each device needs its own address. Ask IT for DHCP
-reservations so the saved addresses stay valid. No Ethernet setup is needed.
+```text
+Pi 5   --cable-- Block PC
+                    |  LJI network, SSH only
+Pi 3B+ --cable-- Slide PC
+```
 
-1. On each Pi use the desktop network menu to join Wi-Fi. For a headless
-   Pi with a local console, use `sudo nmtui` and select **Activate a
-   connection**. Ask IT about enrollment if the lab uses managed Wi-Fi.
-2. Run `hostname` and `ip -4 addr show wlan0` on each Pi. Record the
-   `inet` address before the slash beside the correct role (Pi 5 or Pi 3B+).
-   On each PC use `ipconfig` to find the Wi-Fi IPv4 address.
-3. Ask IT to allow only the connections below. Guest Wi-Fi can isolate
-   devices even when all four have internet access.
-
-| From | To | Allow |
-| --- | --- | --- |
-| Block PC | Block Pi 5 | TCP 22 (SSH), ping |
-| Slide PC | Slide Pi 3B+ | TCP 22 (SSH), ping |
-| Slide PC | Block PC | TCP 22 (SSH), ping |
+| From | To | Over | Allow |
+| --- | --- | --- | --- |
+| Block PC | Block Pi 5 | Direct cable | TCP 22 (SSH), ping |
+| Slide PC | Slide Pi 3B+ | Direct cable | TCP 22 (SSH), ping |
+| Slide PC | Block PC | LJI network | TCP 22 (SSH), ping |
 
 Images, session updates and light commands all travel inside SSH. The
 receiver (8077), kiosks (8080, 8081) and light service (8090) listen on
 `127.0.0.1` only and refuse to start on a network address. **Do not open those
 ports.** Give IT the [review checklist](#it-review-checklist).
 
-### Optional direct Ethernet for either Pi
+### Direct Ethernet (planned setup)
 
-Keep both PCs on lab Wi-Fi for pairing. To move one Pi off Wi-Fi, connect
-it directly to its own PC with an Ethernet cable and power it separately.
-Use an unused subnet that does not overlap Wi-Fi or VPN routes.
+A Pi on the cable has no internet. For a fresh Pi, do the **Fresh Pi**
+install in step 3 on temporary approved Wi-Fi first.
 
-| Interface | Example manual IPv4 | Subnet mask | Gateway and DNS |
-| --- | --- | --- | --- |
-| PC Ethernet | 192.168.50.1 | 255.255.255.0 | Leave blank |
-| Pi Ethernet | 192.168.50.2 | 255.255.255.0 | Leave blank |
+1. Connect each Pi to its own PC. If the PC's Ethernet port is already in use,
+   add a USB-to-Ethernet adapter for the Pi. Power the Pi separately.
+2. On the PC, open **Settings → Network & internet → Ethernet**, pick the
+   adapter that goes to the Pi, then **IP assignment → Edit → Manual → IPv4**.
+   Do not change the adapter that goes to the LJI network.
 
-On Windows open **Ethernet → IP assignment → Edit → Manual → IPv4**.
-On the Pi edit the wired connection's IPv4 settings. Only reuse this pair
-of addresses on separate, isolated cables. Verify the wired connection
-before disconnecting Pi Wi-Fi. Use the wired Pi address in steps 2–5 and
-restrict the corresponding Pi traffic to the direct link. If switching an
-existing station, run **LJI Block Check - change setup** to update its Pi IP.
+   | Interface | IPv4 | Subnet mask | Gateway and DNS |
+   | --- | --- | --- | --- |
+   | PC, Pi-side adapter | 192.168.50.1 | 255.255.255.0 | Leave blank |
+   | Pi, `eth0` | 192.168.50.2 | 255.255.255.0 | Leave blank |
+
+   Both stations can use this pair because the cables are separate. Ask IT to
+   confirm that LJI and VPN routes do not use `192.168.50.x`.
+3. On the Pi, set the matching address
+
+   ```bash
+   sudo nmcli con add type ethernet ifname eth0 con-name pc-link ipv4.method manual ipv4.addresses 192.168.50.2/24 connection.autoconnect-priority 10
+   sudo nmcli con up pc-link
+   ```
+
+4. From the PC run `ping 192.168.50.2`. Once SSH also works in step 3 below,
+   turn off the Pi's Wi-Fi with `sudo nmcli radio wifi off`.
+
+**Set the Pi 5 clock.** Block photos use the Pi's clock, which cannot correct
+itself without internet. After the Pi has been unplugged, run this from
+PowerShell on the block PC before a session. A wrong clock mislabels capture
+times but does not affect matching.
+
+```powershell
+$now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd HH:mm:ss')
+ssh -t esears@192.168.50.2 "sudo date -u -s '$now'"
+```
+
+### Wi-Fi (temporary fallback)
+
+Connect the Pi to approved lab Wi-Fi with the desktop network menu or
+`sudo nmtui`. Leave IPv4 on automatic and find the address with
+`ip -4 addr show wlan0`. Ask IT for a DHCP reservation and to allow the PC to
+reach its Pi on TCP 22 and ping. Guest Wi-Fi can isolate devices even when all
+of them have internet access. Image transfer can be slower.
+
+If an existing station changes address, run **LJI Block Check - change setup**.
 
 ## 2. Install on each Windows PC
 
@@ -135,7 +159,7 @@ python3 -m venv --system-site-packages venv
 ```
 
 On **every Pi**, let SSH notice a dropped connection within a minute. Without
-this, a Wi-Fi drop can block the next launch until the Pi restarts.
+this, a dropped connection can block the next launch until the Pi restarts.
 
 ```bash
 printf 'ClientAliveInterval 15\nClientAliveCountMax 3\n' | sudo tee /etc/ssh/sshd_config.d/lji.conf
@@ -263,13 +287,18 @@ and slides. The block PC stores images and results. There is no cloud service.
 | Device | Runs | Listens on the network |
 | --- | --- | --- |
 | Block PC | Receiver and storage, session launcher | OpenSSH Server, TCP 22 |
-| Slide PC | Slide capture with a USB webcam | Nothing |
+| Slide PC | Slide capture with a USB webcam | Nothing, unless remote Mac access is set up |
 | Block Pi 5 | Block capture with two cameras | SSH, TCP 22 |
 | Slide Pi 3B+ | Slide light switch | SSH, TCP 22 |
 
-**Collect for registration.** On each Pi run
-`hostname; cat /sys/class/net/wlan0/address; cat /sys/class/net/eth0/address`.
-On each PC run `getmac /v`. Request DHCP reservations.
+**Network.** Each Pi is on a direct cable to its own PC and is not on the LJI
+network. The PCs start every SSH connection. The only LJI network traffic
+between stations is the slide PC connecting to the block PC.
+
+**Collect for registration.** On each PC run `getmac /v`. Request a DHCP
+reservation for the block PC. The Pis need registration only if they use lab
+Wi-Fi, including temporarily for installs. For those, run
+`hostname; cat /sys/class/net/wlan0/address` on the Pi.
 
 **Controls in the software**
 
@@ -281,10 +310,12 @@ On each PC run `getmac /v`. Request DHCP reservations.
 
 **Ask IT to**
 
-- [ ] Allow only the three connections in [step 1](#1-connect-the-stations). Block inbound internet.
+- [ ] Turn on OpenSSH Server on the block PC. Allow TCP 22 and ping to it from the slide PC. Block inbound internet.
+- [ ] Approve the direct Pi cables and any USB-to-Ethernet adapters. Confirm `192.168.50.x` is unused.
+- [ ] Decide how the Pis get updates, since they have no internet on the cable.
 - [ ] Use SSH keys and turn off SSH password login on both Pis and the block PC.
 - [ ] Limit who can log in to each PC and Pi. Change any default Pi password.
-- [ ] Turn on disk encryption on both PCs and automatic security updates everywhere.
+- [ ] Turn on disk encryption on both PCs and automatic security updates on both PCs.
 - [ ] Allow outbound HTTPS to GitHub, PyPI and Raspberry Pi package sites for installs.
 
 **Known limits**
@@ -293,6 +324,7 @@ On each PC run `getmac /v`. Request DHCP reservations.
   logged in to the same PC or Pi can reach them.
 - Saved images, databases and exports are not encrypted by the app. Export
   folders are limited to the current account, administrators and SYSTEM.
+- A Pi on a direct cable gets no automatic updates and cannot correct its own clock.
 - Pi packages come from Raspberry Pi OS and PyPI without pinned hashes.
 - `tools/install_webcam_reset.ps1` is optional. It adds a scheduled task,
   **LJI Reset Webcam**, that runs one administrator-owned script with elevated
