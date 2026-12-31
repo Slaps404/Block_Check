@@ -1,10 +1,11 @@
-# Adds "LJI Block Check" shortcuts to the Windows Start menu (rerun safely).
+# Adds "LJI Block Check" shortcuts to the Start menu and one desktop icon (rerun safely).
 $ErrorActionPreference = 'Stop'
 $folder = Join-Path ([Environment]::GetFolderPath('Programs')) 'LJI Block Check'
 New-Item -ItemType Directory -Force -Path $folder | Out-Null
 $script = Join-Path $PSScriptRoot 'start_stations.ps1'
 $repo = Split-Path -Parent $PSScriptRoot
 $shell = New-Object -ComObject WScript.Shell
+$icon = "$(Join-Path $PSScriptRoot 'blockcheck.ico'),0"
 
 $shortcuts = [ordered]@{
     'LJI Block Check'                      = ''
@@ -16,15 +17,17 @@ foreach ($name in $shortcuts.Keys) {
     $lnk.TargetPath = 'powershell.exe'
     $lnk.Arguments = "-NoProfile -NoExit -ExecutionPolicy Bypass -File `"$script`" $($shortcuts[$name])"
     $lnk.WorkingDirectory = $repo
-    $lnk.IconLocation = "$env:SystemRoot\System32\imageres.dll,68"
+    $lnk.IconLocation = $icon
     $lnk.Save()
 }
 $focus = $shell.CreateShortcut((Join-Path $folder 'LJI Webcam Focus.lnk'))
 $focus.TargetPath = Join-Path $PSScriptRoot 'webcam_focus.bat'
 $focus.WorkingDirectory = $repo
-$focus.IconLocation = "$env:SystemRoot\System32\imageres.dll,68"
+$focus.IconLocation = $icon
 $focus.Save()
-Write-Host "Start menu shortcuts installed in $folder"
+Copy-Item -LiteralPath (Join-Path $folder 'LJI Block Check.lnk') -Force `
+    -Destination ([Environment]::GetFolderPath('Desktop'))
+Write-Host "Start menu shortcuts installed in $folder, plus an LJI Block Check desktop icon"
 $actions = [ordered]@{
     'LJI Standalone slides' = 'run_standalone_slide.py'
     'LJI Slide light' = 'slide_light_switch.py'

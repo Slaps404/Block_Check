@@ -105,7 +105,8 @@ cd BlockCheck
 For the offline package, extract the entire ZIP to a writable folder outside
 OneDrive and run **Install.bat** there instead. Keep the bundled wheels.
 Use one installation folder per PC. The installer creates a virtual
-environment and adds shortcuts under **Start → LJI Block Check**.
+environment, adds shortcuts under **Start → LJI Block Check** and puts an
+**LJI Block Check** icon on the desktop.
 
 | Installer prompt | Block PC | Slide PC |
 | --- | --- | --- |
