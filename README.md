@@ -189,6 +189,8 @@ ssh esears@$PiIP "cd ~/ljiblockcheck && ./venv/bin/python tools/run_pi_session.p
    `SAVE` only if they agree. The lock is per Windows user.
    **LJI Webcam Focus** does the same without Logi Tune. Run it with a labeled
    slide in view and the light on.
+   If a webcam will not open or the wrong camera shows, run
+   `.\tools\find_webcam.bat` from the install folder.
 4. Take the slide out, keep the light on and run **LJI Webcam Color**. It
    removes any color cast, including green, which white balance alone cannot.
    Rerun it after changing the light or saving new Logi Tune settings.
