@@ -22,16 +22,19 @@ OWN_PROGRAMS = ("run_standalone_slide", "run_pi_session", "webcam_focus", "webca
                 "lock_logitune")
 
 
-def leftover_processes(processes, own_pid):
+def leftover_processes(processes, own_pid, root=ROOT):
     """BlockCheck camera programs still running, with their helpers."""
     ours = {p["ProcessId"] for p in processes
             if p["ProcessId"] != own_pid
             and any(name in (p["CommandLine"] or "") for name in OWN_PROGRAMS)}
     running = {p["ProcessId"] for p in processes}
     for p in processes:
-        helper = "multiprocessing.spawn" in (p["CommandLine"] or "")
-        # A helper whose parent is gone is a stuck camera worker.
-        if helper and (p["ParentProcessId"] in ours or p["ParentProcessId"] not in running):
+        line = (p["CommandLine"] or "").lower()
+        if "multiprocessing.spawn" not in line:
+            continue
+        # A helper from this folder whose parent is gone is a stuck camera worker.
+        orphan = p["ParentProcessId"] not in running and str(root).lower() in line
+        if p["ParentProcessId"] in ours or orphan:
             ours.add(p["ProcessId"])
     return sorted(ours)
 
