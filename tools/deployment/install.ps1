@@ -16,7 +16,7 @@ if ($LASTEXITCODE) { throw 'Dependency installation failed.' }
 if ($LASTEXITCODE) { throw 'Receiver import failed.' }
 & $python tools/run_pi_session.py --help | Out-Null
 if ($LASTEXITCODE) { throw 'Station import failed.' }
-& tools/install_start_shortcuts.ps1
+& (Join-Path $root 'tools\install_start_shortcuts.ps1')
 Write-Host 'Use LJI Block Check - change setup to configure paired mode.'
 Write-Host 'For independent slides, enter the Pi address here. Enter skips this step.'
 if (!(Test-Path tools/stations.local.json)) {
